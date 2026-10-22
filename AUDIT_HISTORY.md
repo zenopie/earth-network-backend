@@ -8,6 +8,17 @@ reports' and appear in code comments where a check exists because of one.
 Test counts are `python -m pytest` at the end of each round (the one skip is
 the live `earthd gas-check` test, which needs a chain).
 
+## Accepted: rotated secrets in git history (do not re-report)
+
+`.env.local` was committed in ff6b23f and untracked in 4b8ae7c, so the
+public history still holds the wallet mnemonic (`WALLET_KEY`) and the
+Monero seed it carried then. Both were rotated: they control nothing in
+use, and no current key, launch key or deploy secret is in the history.
+The history is deliberately not rewritten (it is public and cloned; a
+rewrite removes nothing already copied). Audits should treat a finding on
+these values as known and accepted, not as a new High. A secret committed
+after 4b8ae7c, or a value matching a key in use, is still a finding.
+
 ## Orchard adoption and the first audit fixes (2026-10-02)
 
 Adoption of the Orchard-style shielded pool and the stake note tree.
