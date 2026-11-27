@@ -139,7 +139,7 @@ class Indexer:
         elif known != st["chain_id"]:
             self._halt(f"RPC serves chain {st['chain_id']}, index holds {known}")
         if self.store.meta("genesis_hash") is None:
-            # The chain's identity across relaunches (earth-1 has been
+            # The chain's identity across relaunches (a chain can be
             # relaunched under the same chain id): the hash of its first
             # block, read once from a full-history node and never changed.
             # The /privacy URLs carry it, so a CDN-cached page of an earlier

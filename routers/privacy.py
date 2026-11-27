@@ -28,7 +28,7 @@ and, under base = /privacy/<chain_id>/<genesis>:
     GET {base}/debt_rows?from_index=&limit=          [index, key, retained, height, updated_height]
 
 genesis is the first 16 hex digits (lowercase) of the hash of the chain's
-first block. earth-1 has been relaunched under the same chain id, so the chain
+first block. A chain can be relaunched under the same chain id, so the chain
 id alone does not name a chain; the pair does. A path naming any other chain
 is 404 (no-store), so a page some CDN cached as immutable for an earlier
 chain can never be served to a wallet following this one: the wallet reads

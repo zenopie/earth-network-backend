@@ -72,7 +72,7 @@ services:
       - POW_MAX_BITS=22
       - GAS_CHECK_MAX_WAITING=20
       - GAS_CHECK_RESERVED_WAITING=5
-      # personhood params the cheap pre-checks read (earth-1 genesis:
+      # personhood params the cheap pre-checks read (genesis:
       # nullifier_index 2, address_index 1, current_date_index 0,
       # dsc_key_index 3, idc_index 4, current_date_max_skew_seconds 172800). Change with the chain's.
       - PASSPORT_NULLIFIER_INDEX=2
@@ -86,7 +86,7 @@ services:
       # /privacy/<chain_id>/<genesis>/* to wallets.
       # The RPC must keep block results from the start height on — for a full
       # history, a node that has never pruned blocks since genesis.
-      # rpc.erth.network is that node: earth-1 runs one node, the validator,
+      # rpc.erth.network is that node: the chain runs one node, the validator,
       # with full history (pruning=nothing, discard_abci_responses=false). It
       # is CometBFT RPC, not the LCD: the indexer reads /block_results. Once the
       # index holds blocks, INDEXER_START_HEIGHT is ignored.

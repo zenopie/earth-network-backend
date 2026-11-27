@@ -84,7 +84,7 @@ its default. The only secret the service reads is `GAS_WALLET_MNEMONIC`.
 | group | settings |
 |---|---|
 | HTTP | `MAX_BODY_BYTES` (65536) |
-| chain | `EARTH_NODE_URL` (cosmpy URL, `rest+https://...`), `EARTH_CHAIN_ID` (`earth-1`), `EARTH_PREFIX`, `EARTH_DENOM` (`uerth`), `EARTH_GAS_PRICE`, `CHAIN_HTTP_TIMEOUT` (15 s) |
+| chain | `EARTH_NODE_URL` (cosmpy URL, `rest+https://...`), `EARTH_PREFIX`, `EARTH_DENOM` (`uerth`), `EARTH_GAS_PRICE`, `CHAIN_HTTP_TIMEOUT` (15 s) |
 | hot wallet | `GAS_WALLET_MNEMONIC` (required when `GAS_ENABLED`), `DUST_UERTH` (100000), `HEALTH_REFRESH_SECONDS` (30) |
 | gas-check | `EARTHD_BIN`, `EARTHD_HOME`, `EARTH_RPC_URL` (CometBFT RPC), `GAS_CHECK_TIMEOUT` (60 s), `GAS_CHECK_MAX_WAITING` (20), `GAS_CHECK_RESERVED_WAITING` (5), `KNOWN_DSC_REFRESH_SECONDS` (600) |
 | personhood params | `PASSPORT_NULLIFIER_INDEX` (2), `PASSPORT_ADDRESS_INDEX` (1), `PASSPORT_CURRENT_DATE_INDEX` (0), `PASSPORT_DSC_KEY_INDEX` (3), `PASSPORT_IDC_INDEX` (4), `PASSPORT_DATE_MAX_SKEW_SECONDS` (172800); the chain's genesis values, mirrored |
@@ -528,9 +528,8 @@ only. Read columns by name and refuse a page whose `format` is not 2.
 
 **Stake vintages** (chain v1.3.0). A stake note's denom names its vintage,
 the UTC month (`YYYYMM`) its stake was last checked in:
-`derth/<valoper>/<YYYYMM>`, except the chain's base vintage (on earth-1 the
-v1.3.0 upgrade month), whose denom is the unsuffixed `derth/<valoper>` every
-earlier note carries. One denom per (validator, vintage): the suffixed
+`derth/<valoper>/<YYYYMM>`, except the chain's base vintage (its genesis month),
+whose denom is the unsuffixed `derth/<valoper>`. One denom per (validator, vintage): the suffixed
 spelling of the base month is another asset, which the chain never supplies.
 A vintage is live in its month and the 12 after it, and retires at 00:00
 UTC on the 1st of month + 13; a retired note can only withdraw its share of
@@ -671,8 +670,8 @@ block) in batches, and applies each block to SQLite (`INDEX_DB`) in one
 transaction with the height it reaches: it resumes exactly where it stopped,
 and re-applying a block is a no-op. CometBFT blocks are final, so it only
 moves forward. The node must keep block results from the start height on
-(`discard_abci_responses = false`, no pruning below it); earth-1's node is a
-full-history node.
+(`discard_abci_responses = false`, no pruning below it); the chain's node is a
+full-history node. The chain id is `config.py`'s `EARTH_CHAIN_ID`, a constant.
 
 **Events read.** `shielded_note`, `shielded_nullifier` (every bundle
 action, MsgSend's included), `shielded_root`, `shielded_shield` /

@@ -5,8 +5,7 @@ A stake note's asset names its validator and its vintage, the UTC month
 (YYYYMM) its stake was last checked in:
 
     derth/<valoper>/<YYYYMM>     every vintage but the base one
-    derth/<valoper>              the base vintage (earth-1: the v1.3.0 upgrade
-                                 month): every note made before v1.3.0
+    derth/<valoper>              the base vintage (the genesis month)
 
 One denom per (validator, vintage): the suffixed spelling of the base month
 is a different asset the chain never supplies. A vintage is live in its own
