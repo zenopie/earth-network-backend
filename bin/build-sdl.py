@@ -132,11 +132,12 @@ for k in sorted(envmap("cloudflared")):
                      "TUNNEL_LOGDIRECTORY", "TUNNEL_TRACE_OUTPUT", "TUNNEL_METRICS"), (
         "cloudflared env %s is refused: set it in command, where it is checked" % k)
 
-assert a.get("EARTH_CHAIN_ID") == "earth-1"
+assert "EARTH_CHAIN_ID" not in a, "EARTH_CHAIN_ID is config.py's constant, not a setting"
+CHAIN_ID = re.search(r'^EARTH_CHAIN_ID = "([^"]+)"$', open(os.path.join(repo, "config.py")).read(), re.M).group(1)
 assert int(a.get("DUST_UERTH", "0")) > 0, "DUST_UERTH must be positive"
 
 print("services:   ", ", ".join(sorted(svcs)))
-print("node:       ", node, " chain:", a.get("EARTH_CHAIN_ID"))
+print("node:       ", node, " chain:", CHAIN_ID)
 print("dust:       ", a.get("DUST_UERTH"), "uerth")
 print("daily cap:  ", a.get("REGISTER_GRANT_MAX_PER_DAY", "500"), "register grants;",
       "per client:", a.get("REGISTER_IP_MAX_PER_WINDOW", "10"), "per", a.get("REGISTER_IP_WINDOW_SECONDS", "3600"), "s",
