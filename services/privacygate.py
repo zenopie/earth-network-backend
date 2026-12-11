@@ -168,7 +168,25 @@ class PrivacyGate:
         self.in_flight = 0
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or not scope.get("path", "").startswith(PREFIX):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        path = scope.get("path", "")
+        if path.startswith("/circuits/"):
+            req = _Request(scope)
+            key = ratelimit.client_key(ratelimit.client_ip(req))
+            if not ratelimit.allow_privacy(key):
+                return await _refuse(send, 429, "too many requests; slow down", int(config.PRIVACY_IP_WINDOW_SECONDS))
+            if scope.get("query_string"):
+                return await _refuse(send, 400, "not a canonical URL: unexpected query parameters")
+            if self.in_flight >= config.PRIVACY_MAX_CONCURRENT:
+                return await _refuse(send, 503, "busy; try again shortly", 1)
+            self.in_flight += 1
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                self.in_flight -= 1
+            return
+        if not path.startswith(PREFIX):
             return await self.app(scope, receive, send)
         req = _Request(scope)
         cors, local = _cors(req.headers.get("origin"))
@@ -176,7 +194,10 @@ class PrivacyGate:
         key = ratelimit.client_key(ratelimit.client_ip(req))
         if not ratelimit.allow_privacy(key):
             return await _refuse(send, 429, "too many requests; slow down", int(config.PRIVACY_IP_WINDOW_SECONDS))
-        name = endpoint(scope["path"])
+        raw_path = scope.get("raw_path")
+        if raw_path is not None and raw_path != path.encode("ascii", errors="ignore"):
+            return await _refuse(send, 400, "not a canonical URL: percent-encoded path")
+        name = endpoint(path)
         if name is None:
             return await _refuse(send, 404, "no such stream; read base from /privacy/status")
         if scope.get("method") == "OPTIONS":

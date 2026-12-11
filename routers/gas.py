@@ -35,6 +35,7 @@ Answers are {status, message, tx_hash?} with a status code the app can act
 on: 200 sent, 202 broadcast but unresolved, 428 attach (or redo) a proof of
 work, other 4xx the request cannot succeed as sent, 5xx try again later.
 """
+import asyncio
 import base64
 import binascii
 import calendar
@@ -487,13 +488,13 @@ async def register(request: Request):
         return _reply(exc.status_code, "error", str(exc))
     # Replay and cap before the check: both are a table read, the check is a
     # proof verification. claim() decides again after it, atomically.
-    if replay.peek(grant_id, key_prefix=_passport_key(nullifier), once_per=GRANT_ONCE_PER_SECONDS):
+    if await asyncio.to_thread(replay.peek, grant_id, key_prefix=_passport_key(nullifier), once_per=GRANT_ONCE_PER_SECONDS):
         return _reply(409, "error", "already granted")
     # Whether this is a switch is gas-check's answer, so only when both caps
     # are spent is the request refused before it; otherwise claim() decides
     # by kind after the check.
-    if replay.limit_reached(PASSPORT_PREFIX, config.REGISTER_GRANT_MAX_PER_DAY) and \
-            replay.limit_reached(PASSPORT_PREFIX, config.REGISTER_SWITCH_GRANT_MAX_PER_DAY, kind=SWITCH):
+    if (await asyncio.to_thread(replay.limit_reached, PASSPORT_PREFIX, config.REGISTER_GRANT_MAX_PER_DAY) and
+            await asyncio.to_thread(replay.limit_reached, PASSPORT_PREFIX, config.REGISTER_SWITCH_GRANT_MAX_PER_DAY, kind=SWITCH)):
         return _reply(429, "error", "free gas limit reached; try again tomorrow")
 
     # Shedding: the network's, this signer's or this country's budget of
@@ -540,10 +541,12 @@ async def register(request: Request):
         # Off the event loop, one at a time, a key of at most RSA 4096
         # (audit-5 M1). A certificate that is not the signer it names is
         # refused here: the chain refuses it for certain ("proof is not
-        # bound to the supplied DSC"), so it is never queued.
+        # bound to the supplied DSC"), so it is never queued. Do not refund
+        # the PoW on mismatch: the request already spent lane_commitment CPU
+        # and neither binding nor PoW covers dsc_der, so refunding would let
+        # one 16-bit PoW stamp be replayed indefinitely with random RSA keys.
         lane = await dsccommit.lane_commitment(dsc_der)
         if lane is not None and lane != dsc:
-            pow.forget(digest)
             return _reply(400, "error", "dsc_der is not the Document Signer public_signals names")
         # At most one priority check per signer waits or runs (audit-5
         # M3); a second one naming it takes the ordinary lane. Taken here
@@ -630,11 +633,13 @@ async def _grant_note(grant_id: str, key_prefix: str, pc: bytes, ciphertext: byt
     the same id cannot both reach the chain.
     """
     try:
-        claimed = replay.claim(grant_id, prefix=PASSPORT_PREFIX,
-                               max_per_day=config.REGISTER_SWITCH_GRANT_MAX_PER_DAY if switched
-                               else config.REGISTER_GRANT_MAX_PER_DAY,
-                               key_prefix=key_prefix, once_per=GRANT_ONCE_PER_SECONDS,
-                               kind=SWITCH if switched else "")
+        claimed = await asyncio.to_thread(
+            replay.claim, grant_id, prefix=PASSPORT_PREFIX,
+            max_per_day=config.REGISTER_SWITCH_GRANT_MAX_PER_DAY if switched
+            else config.REGISTER_GRANT_MAX_PER_DAY,
+            key_prefix=key_prefix, once_per=GRANT_ONCE_PER_SECONDS,
+            kind=SWITCH if switched else "",
+        )
     except replay.LimitReached as exc:
         logger.warning("%s %s payout limit reached; refusing a registration grant", exc,
                        "switch" if switched else "registration")
@@ -661,7 +666,7 @@ async def _grant_note(grant_id: str, key_prefix: str, pc: bytes, ciphertext: byt
         # found it included and failed. Any other failure after the post
         # (a non-200 from a proxy included) was resolved by hash or is
         # SendUnresolved above.
-        replay.release(grant_id)
+        await asyncio.to_thread(replay.release, grant_id)
         # Not logger.exception: a cosmpy error names the tx hash.
         logger.error("gas note shield failed: %s: %s", exc.__class__.__name__, _coarse(exc))
         return _reply(502, "error", "the grant could not be sent; try again")

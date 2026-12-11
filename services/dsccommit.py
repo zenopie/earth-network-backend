@@ -265,15 +265,22 @@ LANE_MAX_KEY_BYTES = 512
 _lock: asyncio.Lock | None = None
 
 
-def _cached(tag: tuple[int, ...], key: bytes) -> bytes:
+def _cached(tag: tuple[int, ...], key: bytes, *, only_known: bool = False) -> bytes:
     k = (tag, key)
     if k in _cache:
         _cache.move_to_end(k)
         return _cache[k]
     value = commitment_of_key(tag, key)
-    _cache[k] = value
-    while len(_cache) > _CACHE_MAX:
-        _cache.popitem(last=False)
+    # In the reserved lane, only cache known signers (when the known-DSC set is
+    # populated) so random mismatched keys cannot evict real signers from _cache.
+    cache_it = True
+    if only_known:
+        from services import knowndsc
+        cache_it = (not knowndsc._known) or knowndsc.is_known(value)
+    if cache_it:
+        _cache[k] = value
+        while len(_cache) > _CACHE_MAX:
+            _cache.popitem(last=False)
     return value
 
 
@@ -304,7 +311,7 @@ async def lane_commitment(dsc_der: bytes) -> bytes | None:
     if _lock is None:
         _lock = asyncio.Lock()
     async with _lock:
-        return await asyncio.to_thread(_cached, tag, key)
+        return await asyncio.to_thread(_cached, tag, key, only_known=True)
 
 
 def reset() -> None:

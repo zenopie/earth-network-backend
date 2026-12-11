@@ -138,10 +138,18 @@ def test_a_key_past_rsa_4096_is_never_hashed(client, chain, hashes):
 
 def test_a_mismatched_key_is_refused_at_once_and_hashed_off_the_loop(client, chain, hashes):
     knowndsc.set_known({privacy.field_bytes(DSC_KEY)})
-    r = post(client, with_pow(body(90100, der=rsa_cert(512)), config.POW_RESERVED_BITS))
+    req = with_pow(body(90100, der=rsa_cert(512)), config.POW_RESERVED_BITS)
+    r = post(client, req)
     assert r.status_code == 400 and "dsc_der is not" in r.json()["message"]
     assert chain["priority"] == [], "never queued"
     assert hashes == [(512, False)], "hashed once, in a worker thread"
+    # The PoW stamp is consumed (not refunded) on mismatch so it cannot be
+    # replayed with random RSA keys, and the mismatched key is not cached.
+    assert len(dsccommit._cache) == 0
+    r2 = post(client, {**req, "dsc_der": rsa_cert(512, b"\x02")})
+    assert r2.status_code == 200
+    assert chain["priority"][-1] is False
+    assert len(hashes) == 1, "replayed PoW stamp was rejected and did not re-run lane_commitment"
 
 
 def test_the_cache_is_keyed_by_the_key_not_the_certificate(hashes):

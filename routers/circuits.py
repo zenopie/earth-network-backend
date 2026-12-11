@@ -47,20 +47,34 @@ SHORT = "public, max-age=300"
 router = APIRouter()
 
 
+# path -> ((mtime_ns, size), parsed variant -> sha256 map)
+_sums_cache: dict[str, tuple[tuple[int, int], dict[str, str]]] = {}
+
+
 def sums(directory: str | None = None) -> dict[str, str]:
     """variant -> sha256 of its inflated JSON, from circuits/SHA256SUMS
-    (`sha256sum` format over the .json the wallet hashes)."""
-    out = {}
+    (`sha256sum` format over the .json the wallet hashes), cached until the
+    file changes on disk."""
     path = os.path.join(directory or DIR, SUMS)
-    if not os.path.isfile(path):
-        return out
-    for line in open(path):
-        line = line.strip()
-        if not line:
-            continue
-        digest, name = line.split(None, 1)
-        out[name.lstrip("*").removesuffix(".json")] = digest
-    return out
+    try:
+        st = os.stat(path)
+    except OSError:
+        _sums_cache.pop(path, None)
+        return {}
+    key = (st.st_mtime_ns, st.st_size)
+    hit = _sums_cache.get(path)
+    if hit and hit[0] == key:
+        return dict(hit[1])
+    out = {}
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            digest, name = line.split(None, 1)
+            out[name.lstrip("*").removesuffix(".json")] = digest
+    _sums_cache[path] = (key, out)
+    return dict(out)
 
 
 # path -> ((mtime_ns, size), sha256 of the inflated file)

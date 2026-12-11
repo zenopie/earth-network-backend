@@ -26,6 +26,9 @@ def _db() -> sqlite3.Connection:
     global _conn
     if _conn is None:
         _conn = sqlite3.connect(config.STATE_DB, check_same_thread=False)
+        _conn.execute("PRAGMA journal_mode=WAL")
+        _conn.execute("PRAGMA synchronous=NORMAL")
+        _conn.execute("PRAGMA busy_timeout=5000")
         _conn.execute(
             """CREATE TABLE IF NOT EXISTS used_transactions (
                    transaction_id TEXT PRIMARY KEY,

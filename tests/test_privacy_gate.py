@@ -29,6 +29,13 @@ def test_only_the_canonical_spelling_of_a_page_reaches_a_handler(notes_index, qu
     assert "canonical" in r.json()["message"]
 
 
+def test_percent_encoded_path_is_refused(notes_index):
+    r = notes_index.get(f"{BASE}/%6eotes?from_pos=0")
+    assert r.status_code == 400
+    assert r.headers["cache-control"] == "no-store"
+    assert "canonical" in r.json()["message"]
+
+
 def test_the_canonical_page_is_served(notes_index):
     rows = set()
     for query in ("from_pos=1000&limit=1000", "from_pos=1000", "from_pos=0"):

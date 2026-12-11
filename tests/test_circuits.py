@@ -99,3 +99,11 @@ def test_a_file_not_matching_its_sum_is_not_immutable(tmp_path, monkeypatch):
 
 def test_verify_passes_on_the_repo():
     assert circuits.verify() == []
+
+
+def test_circuits_refuses_query_strings(tmp_path, monkeypatch):
+    _repo(tmp_path, monkeypatch)
+    c = TestClient(main.app)
+    r = c.get("/circuits/lean_poa_bp512_sha512.json.gz?cb=1")
+    assert r.status_code == 400
+    assert r.headers["cache-control"] == "no-store"

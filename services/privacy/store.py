@@ -294,8 +294,9 @@ class Store:
     # --- meta -------------------------------------------------------------
 
     def meta(self, key: str) -> str | None:
-        row = self.conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
-        return row[0] if row else None
+        with self._lock:
+            row = self.conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+            return row[0] if row else None
 
     def set_meta(self, key: str, value: str) -> None:
         with self._lock:
@@ -306,23 +307,29 @@ class Store:
         return int(v) if v is not None else 0
 
     def block_hash(self, height: int) -> str | None:
-        row = self.conn.execute("SELECT hash FROM blocks WHERE height = ?", (height,)).fetchone()
-        return row[0] if row else None
+        with self._lock:
+            row = self.conn.execute("SELECT hash FROM blocks WHERE height = ?", (height,)).fetchone()
+            return row[0] if row else None
 
     def counts(self) -> tuple[int, int, int]:
-        return counts(self.conn)
+        with self._lock:
+            return counts(self.conn)
 
     def stake_counts(self) -> tuple[int, int]:
-        return stake_counts(self.conn)
+        with self._lock:
+            return stake_counts(self.conn)
 
     def stake_nf_size(self) -> int:
-        return stake_nf_size(self.conn)
+        with self._lock:
+            return stake_nf_size(self.conn)
 
     def debt_size(self) -> int:
-        return debt_size(self.conn)
+        with self._lock:
+            return debt_size(self.conn)
 
     def debt_root(self) -> tuple[bytes, int] | None:
-        return debt_root(self.conn)
+        with self._lock:
+            return debt_root(self.conn)
 
     # --- writing ----------------------------------------------------------
 
@@ -518,20 +525,25 @@ class Store:
         """Whether the handle snapshot is behind the indexed chain: never taken,
         older than a handle event, past a status change by time, or older
         than max_age seconds of block time."""
-        h, last = self.meta("handles_height"), self.last_height()
-        if not last:
-            return False
-        if h is None:
-            return True
-        if int(h) >= last:
-            return False
-        if int(self.meta("handles_changed_height") or 0) > int(h):
-            return True
-        now = int(self.meta("last_time") or 0)
-        nxt = self.meta("handles_next_change")
-        if nxt is not None and now >= int(nxt):
-            return True
-        return now - int(self.meta("handles_time") or 0) >= max_age
+        with self._lock:
+            def _m(k: str) -> str | None:
+                row = self.conn.execute("SELECT value FROM meta WHERE key = ?", (k,)).fetchone()
+                return row[0] if row else None
+            h, last_s = _m("handles_height"), _m("last_height")
+            last = int(last_s) if last_s is not None else 0
+            if not last:
+                return False
+            if h is None:
+                return True
+            if int(h) >= last:
+                return False
+            if int(_m("handles_changed_height") or 0) > int(h):
+                return True
+            now = int(_m("last_time") or 0)
+            nxt = _m("handles_next_change")
+            if nxt is not None and now >= int(nxt):
+                return True
+            return now - int(_m("handles_time") or 0) >= max_age
 
     def replace_handles(self, height: int, time: int, entries, next_change: int | None) -> None:
         """Replaces the handle directory with entries (in handle order), the chain's at height."""
