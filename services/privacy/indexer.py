@@ -291,17 +291,20 @@ class Indexer:
             self._handle_failures += 1
             return
         self._handle_failures = 0
-        when = int(self.store.meta("last_time") or 0)
+        when = int(await asyncio.to_thread(self.store.meta, "last_time") or 0)
         await asyncio.to_thread(self.store.commit_handles, height, when, nxt)
 
     async def _warn_if_handles_stale(self) -> None:
         """Logs (an alert) while the served directory is behind a handle event (audit-5 L5)."""
         stale = await asyncio.to_thread(store_mod.handles_stale, self.store.conn, self.handles_stale_blocks)
         if stale and self._handles_stale_steps % 100 == 0:
+            since = (
+                await asyncio.to_thread(self.store.meta, "handles_pending_height")
+                or await asyncio.to_thread(self.store.meta, "handles_changed_height")
+            )
+            at_height = await asyncio.to_thread(self.store.meta, "handles_height")
             logger.warning("handle directory is stale: handle events since height %s are not in the snapshot "
-                           "at %s; /privacy marks it stale",
-                           self.store.meta("handles_pending_height") or self.store.meta("handles_changed_height"),
-                           self.store.meta("handles_height"))
+                           "at %s; /privacy marks it stale", since, at_height)
         self._handles_stale_steps = self._handles_stale_steps + 1 if stale else 0
 
     async def _check_sizes(self, height: int) -> None:

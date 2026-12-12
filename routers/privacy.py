@@ -285,6 +285,65 @@ def _group(rows, fmt) -> list:
     return out
 
 
+def _aligned_stream(
+    response: Response,
+    sql: str,
+    start: int,
+    limit: int | None,
+    *,
+    cursor_name: str,
+    next_name: str,
+    fields: list[str],
+    items_key: str,
+    format_row,
+    cache_control,
+    include_complete: bool = True,
+    min_next: int = 0,
+    extra=None,
+) -> dict:
+    _, last = _aligned(start, limit, cursor_name)
+    with _read() as c:
+        rows = c.execute(sql, (start, last)).fetchall()
+        complete = bool(rows) and rows[-1][0] == last
+        response.headers["Cache-Control"] = cache_control(c, rows, complete)
+        extra_data = extra(c, rows, complete, last) if extra else {}
+        body: dict = {}
+        if "format" in extra_data:
+            body["format"] = extra_data.pop("format")
+        body["fields"] = fields
+        body["synced_height"] = _synced(c)
+        body.update(extra_data)
+        body[cursor_name] = start
+        body[next_name] = rows[-1][0] + 1 if rows else max(start, min_next)
+        if include_complete:
+            body["complete"] = complete
+        body[items_key] = [format_row(r) for r in rows]
+        return body
+
+
+def _height_stream(
+    response: Response,
+    sql: str,
+    from_height: int,
+    limit: int | None,
+    *,
+    fields: list[str],
+    items_key: str,
+    format_rows,
+) -> dict:
+    with _read() as c:
+        rows, nxt, complete = _height_page(c, sql, from_height, _limit(limit))
+        response.headers["Cache-Control"] = _closed(complete, nxt - 1, c)
+        return {
+            "fields": fields,
+            "synced_height": _synced(c),
+            "from_height": from_height,
+            "next_height": nxt,
+            "complete": complete,
+            items_key: format_rows(rows),
+        }
+
+
 # Row formats, stated on every page ("format") and in status. A wallet
 # refuses a page whose format it does not know.
 NOTE_FORMAT = 2
@@ -329,84 +388,72 @@ def status(response: Response):
 
 @chain.get("/notes")
 def notes(response: Response, from_pos: int = Query(0, ge=0, le=MAX_INT), limit: int | None = Query(None, ge=1, le=MAX_INT)):
-    _, last = _aligned(from_pos, limit, "from_pos")
-    with _read() as c:
-        rows = c.execute(
-            "SELECT position, height, cm, ciphertext, amount, owner_pk, rho, rcm FROM notes"
-            " WHERE position BETWEEN ? AND ? ORDER BY position",
-            (from_pos, last),
-        ).fetchall()
-        complete = bool(rows) and rows[-1][0] == last
-        response.headers["Cache-Control"] = _closed(complete, rows[-1][1] if rows else 0, c)
-        return {
-            "format": NOTE_FORMAT,
-            "fields": NOTE_FIELDS,
-            "synced_height": _synced(c),
-            "from_pos": from_pos,
-            "next_pos": rows[-1][0] + 1 if rows else from_pos,
-            "complete": complete,
-            "notes": [[p, h, cm.hex(), base64.b64encode(ct).decode() if ct else None, amt,
-                       _hex_or_none(opk), _hex_or_none(rho), _hex_or_none(rcm)]
-                      for p, h, cm, ct, amt, opk, rho, rcm in rows],
-        }
+    return _aligned_stream(
+        response,
+        "SELECT position, height, cm, ciphertext, amount, owner_pk, rho, rcm FROM notes"
+        " WHERE position BETWEEN ? AND ? ORDER BY position",
+        from_pos,
+        limit,
+        cursor_name="from_pos",
+        next_name="next_pos",
+        fields=NOTE_FIELDS,
+        items_key="notes",
+        format_row=lambda r: [
+            r[0], r[1], r[2].hex(), base64.b64encode(r[3]).decode() if r[3] else None,
+            r[4], _hex_or_none(r[5]), _hex_or_none(r[6]), _hex_or_none(r[7]),
+        ],
+        cache_control=lambda c, rows, complete: _closed(complete, rows[-1][1] if rows else 0, c),
+        extra=lambda c, rows, complete, last: {"format": NOTE_FORMAT},
+    )
 
 
 @chain.get("/nullifiers")
 def nullifiers(response: Response, from_height: int = Query(0, ge=0, le=MAX_INT), limit: int | None = Query(None, ge=1, le=MAX_INT)):
-    with _read() as c:
-        rows, nxt, complete = _height_page(
-            c, "SELECT height, nf FROM nullifiers WHERE height >= ? ORDER BY height, seq", from_height, _limit(limit))
-        response.headers["Cache-Control"] = _closed(complete, nxt - 1, c)
-        return {
-            "fields": ["height", "nullifiers"],
-            "synced_height": _synced(c),
-            "from_height": from_height,
-            "next_height": nxt,
-            "complete": complete,
-            "blocks": _group(rows, bytes.hex),
-        }
+    return _height_stream(
+        response,
+        "SELECT height, nf FROM nullifiers WHERE height >= ? ORDER BY height, seq",
+        from_height,
+        limit,
+        fields=["height", "nullifiers"],
+        items_key="blocks",
+        format_rows=lambda rows: _group(rows, bytes.hex),
+    )
 
 
 @chain.get("/identity")
 def identity(response: Response, from_index: int = Query(0, ge=0, le=MAX_INT), limit: int | None = Query(None, ge=1, le=MAX_INT)):
-    _, last = _aligned(from_index, limit, "from_index")
-    with _read() as c:
-        rows = c.execute(
-            # time: the block time (unix seconds) of the leaf's height; every
-            # applied block is in `blocks`, written in the same transaction.
-            "SELECT l.idx, l.height, l.leaf, l.zeroed_height, b.time FROM identity_leaves l"
-            " JOIN blocks b ON b.height = l.height WHERE l.idx BETWEEN ? AND ? ORDER BY l.idx",
-            (from_index, last),
-        ).fetchall()
-        (size,) = c.execute("SELECT COALESCE(MAX(idx) + 1, 0) FROM identity_leaves").fetchone()
-        # Not immutable: a leaf on this page may be zeroed later. Clients that
-        # already hold a range follow /identity/zeroed instead of re-reading it.
-        response.headers["Cache-Control"] = SHORT if rows and rows[-1][0] == last else TIP
-        return {
-            "fields": ["index", "height", "leaf", "zeroed_height", "time"],
-            "synced_height": _synced(c),
-            "size": size,
-            "from_index": from_index,
-            "next_index": rows[-1][0] + 1 if rows else from_index,
-            "leaves": [[i, h, leaf.hex(), z, t] for i, h, leaf, z, t in rows],
-        }
+    # Not immutable: a leaf on this page may be zeroed later. Clients that
+    # already hold a range follow /identity/zeroed instead of re-reading it.
+    return _aligned_stream(
+        response,
+        "SELECT l.idx, l.height, l.leaf, l.zeroed_height, b.time FROM identity_leaves l"
+        " JOIN blocks b ON b.height = l.height WHERE l.idx BETWEEN ? AND ? ORDER BY l.idx",
+        from_index,
+        limit,
+        cursor_name="from_index",
+        next_name="next_index",
+        fields=["index", "height", "leaf", "zeroed_height", "time"],
+        items_key="leaves",
+        format_row=lambda r: [r[0], r[1], r[2].hex(), r[3], r[4]],
+        cache_control=lambda c, rows, complete: SHORT if complete else TIP,
+        include_complete=False,
+        extra=lambda c, rows, complete, last: {
+            "size": c.execute("SELECT COALESCE(MAX(idx) + 1, 0) FROM identity_leaves").fetchone()[0],
+        },
+    )
 
 
 @chain.get("/identity/zeroed")
 def identity_zeroed(response: Response, from_height: int = Query(0, ge=0, le=MAX_INT), limit: int | None = Query(None, ge=1, le=MAX_INT)):
-    with _read() as c:
-        rows, nxt, complete = _height_page(
-            c, "SELECT height, idx FROM identity_writes WHERE zeroed = 1 AND height >= ? ORDER BY height, seq",
-            from_height, _limit(limit))
-        response.headers["Cache-Control"] = _closed(complete, nxt - 1, c)
-        return {
-            "fields": ["height", "indexes"],
-            "synced_height": _synced(c),
-            "from_height": from_height,
-            "next_height": nxt,
-            "complete": complete,
-            "blocks": _group(rows, int),
-        }
+    return _height_stream(
+        response,
+        "SELECT height, idx FROM identity_writes WHERE zeroed = 1 AND height >= ? ORDER BY height, seq",
+        from_height,
+        limit,
+        fields=["height", "indexes"],
+        items_key="blocks",
+        format_rows=lambda rows: _group(rows, int),
+    )
 
 
 def _root(c: sqlite3.Connection, table: str):
@@ -465,40 +512,33 @@ def _hex_or_none(v: bytes | None) -> str | None:
 
 @chain.get("/stake/notes")
 def stake_notes(response: Response, from_pos: int = Query(0, ge=0, le=MAX_INT), limit: int | None = Query(None, ge=1, le=MAX_INT)):
-    _, last = _aligned(from_pos, limit, "from_pos")
-    with _read() as c:
-        rows = c.execute(
-            "SELECT position, height, cm, ciphertext FROM stake_notes"
-            " WHERE position BETWEEN ? AND ? ORDER BY position",
-            (from_pos, last),
-        ).fetchall()
-        complete = bool(rows) and rows[-1][0] == last
-        response.headers["Cache-Control"] = _closed(complete, rows[-1][1] if rows else 0, c)
-        return {
-            "format": STAKE_NOTE_FORMAT,
-            "fields": STAKE_NOTE_FIELDS,
-            "synced_height": _synced(c),
-            "from_pos": from_pos,
-            "next_pos": rows[-1][0] + 1 if rows else from_pos,
-            "complete": complete,
-            "notes": [[p, h, cm.hex(), base64.b64encode(ct).decode()] for p, h, cm, ct in rows],
-        }
+    return _aligned_stream(
+        response,
+        "SELECT position, height, cm, ciphertext FROM stake_notes"
+        " WHERE position BETWEEN ? AND ? ORDER BY position",
+        from_pos,
+        limit,
+        cursor_name="from_pos",
+        next_name="next_pos",
+        fields=STAKE_NOTE_FIELDS,
+        items_key="notes",
+        format_row=lambda r: [r[0], r[1], r[2].hex(), base64.b64encode(r[3]).decode()],
+        cache_control=lambda c, rows, complete: _closed(complete, rows[-1][1] if rows else 0, c),
+        extra=lambda c, rows, complete, last: {"format": STAKE_NOTE_FORMAT},
+    )
 
 
 @chain.get("/stake/nullifiers")
 def stake_nullifiers(response: Response, from_height: int = Query(0, ge=0, le=MAX_INT), limit: int | None = Query(None, ge=1, le=MAX_INT)):
-    with _read() as c:
-        rows, nxt, complete = _height_page(
-            c, "SELECT height, nf FROM stake_nullifiers WHERE height >= ? ORDER BY height, idx", from_height, _limit(limit))
-        response.headers["Cache-Control"] = _closed(complete, nxt - 1, c)
-        return {
-            "fields": ["height", "nullifiers"],
-            "synced_height": _synced(c),
-            "from_height": from_height,
-            "next_height": nxt,
-            "complete": complete,
-            "blocks": _group(rows, bytes.hex),
-        }
+    return _height_stream(
+        response,
+        "SELECT height, nf FROM stake_nullifiers WHERE height >= ? ORDER BY height, idx",
+        from_height,
+        limit,
+        fields=["height", "nullifiers"],
+        items_key="blocks",
+        format_rows=lambda rows: _group(rows, bytes.hex),
+    )
 
 
 @chain.get("/stake/nullifier-tree")
@@ -513,23 +553,20 @@ def stake_nullifier_tree(response: Response, from_index: int = Query(0, ge=0, le
     takes leaves 1 .. nf_size - 1 and rebuilds the indexed tree in that
     order.
     """
-    _, last = _aligned(from_index, limit, "from_index")
-    with _read() as c:
-        rows = c.execute(
-            "SELECT idx, nf, height FROM stake_nullifiers WHERE idx BETWEEN ? AND ? ORDER BY idx",
-            (from_index, last),
-        ).fetchall()
-        complete = bool(rows) and rows[-1][0] == last
-        response.headers["Cache-Control"] = _closed(complete, rows[-1][2] if rows else 0, c)
-        return {
-            "fields": ["index", "nullifier", "height"],
-            "synced_height": _synced(c),
-            "size": store_mod.stake_nf_size(c),
-            "from_index": from_index,
-            "next_index": rows[-1][0] + 1 if rows else max(from_index, 1),
-            "complete": complete,
-            "nullifiers": [[i, nf.hex(), h] for i, nf, h in rows],
-        }
+    return _aligned_stream(
+        response,
+        "SELECT idx, nf, height FROM stake_nullifiers WHERE idx BETWEEN ? AND ? ORDER BY idx",
+        from_index,
+        limit,
+        cursor_name="from_index",
+        next_name="next_index",
+        fields=["index", "nullifier", "height"],
+        items_key="nullifiers",
+        format_row=lambda r: [r[0], r[1].hex(), r[2]],
+        cache_control=lambda c, rows, complete: _closed(complete, rows[-1][2] if rows else 0, c),
+        min_next=1,
+        extra=lambda c, rows, complete, last: {"size": store_mod.stake_nf_size(c)},
+    )
 
 
 @chain.get("/stake/snapshots")
@@ -540,19 +577,16 @@ def stake_snapshots(response: Response, from_height: int = Query(0, ge=0, le=MAX
     root is empty ("") for a snapshot taken before the stake note tree had a
     root. nf_size counts the sentinel (0: no nullifier yet).
     """
-    with _read() as c:
-        rows, nxt, complete = _height_page(
-            c, "SELECT height, proposal_id, root, tree_size, nf_root, nf_size FROM stake_snapshots"
-               " WHERE height >= ? ORDER BY height, proposal_id", from_height, _limit(limit))
-        response.headers["Cache-Control"] = _closed(complete, nxt - 1, c)
-        return {
-            "fields": ["height", "proposal_id", "root", "tree_size", "nf_root", "nf_size"],
-            "synced_height": _synced(c),
-            "from_height": from_height,
-            "next_height": nxt,
-            "complete": complete,
-            "snapshots": [[h, p, r.hex(), ts, nr.hex(), ns] for h, p, r, ts, nr, ns in rows],
-        }
+    return _height_stream(
+        response,
+        "SELECT height, proposal_id, root, tree_size, nf_root, nf_size FROM stake_snapshots"
+        " WHERE height >= ? ORDER BY height, proposal_id",
+        from_height,
+        limit,
+        fields=["height", "proposal_id", "root", "tree_size", "nf_root", "nf_size"],
+        items_key="snapshots",
+        format_rows=lambda rows: [[h, p, r.hex(), ts, nr.hex(), ns] for h, p, r, ts, nr, ns in rows],
+    )
 
 
 @chain.get("/stake/roots")
@@ -609,30 +643,32 @@ def debt_rows(response: Response, from_index: int = Query(0, ge=0, le=MAX_INT),
     debt_root = root. Every response is short-lived: a later slash rewrites
     a row in place.
     """
-    _, last = _aligned(from_index, limit, "from_index")
-    with _read() as c:
-        rows = c.execute(
-            "SELECT idx, key, retained, height, updated_height FROM debt_rows WHERE idx BETWEEN ? AND ? ORDER BY idx",
-            (from_index, last),
-        ).fetchall()
-        size = store_mod.debt_size(c)
+    def _extra(c, rows, complete, last):
         root = store_mod.debt_root(c)
-        response.headers["Cache-Control"] = TIP
         return {
             "format": 1,
-            "fields": DEBT_ROW_FIELDS,
-            "synced_height": _synced(c),
-            "size": size,
+            "size": store_mod.debt_size(c),
             "root": (root[0] if root else DEBT_EMPTY_ROOT.to_bytes(32, "big")).hex(),
             "root_height": root[1] if root else None,
             "window_seconds": _meta_int(c, "debt_window_seconds"),
             "clear_before": _meta_int(c, "debt_clear_before"),
             "clear_before_height": _meta_int(c, "debt_checked_height"),
-            "from_index": from_index,
-            "next_index": rows[-1][0] + 1 if rows else max(from_index, 1),
-            "complete": bool(rows) and rows[-1][0] == last,
-            "rows": [[i, k.hex(), r, h, u] for i, k, r, h, u in rows],
         }
+
+    return _aligned_stream(
+        response,
+        "SELECT idx, key, retained, height, updated_height FROM debt_rows WHERE idx BETWEEN ? AND ? ORDER BY idx",
+        from_index,
+        limit,
+        cursor_name="from_index",
+        next_name="next_index",
+        fields=DEBT_ROW_FIELDS,
+        items_key="rows",
+        format_row=lambda r: [r[0], r[1].hex(), r[2], r[3], r[4]],
+        cache_control=lambda c, rows, complete: TIP,
+        min_next=1,
+        extra=_extra,
+    )
 
 
 @chain.get("/handles")
@@ -645,32 +681,32 @@ def handle_directory(response: Response, from_index: int = Query(0, ge=0, le=MAX
     before the first); a client paging across a change sees height move and
     starts over.
     """
-    _, last = _aligned(from_index, limit, "from_index")
-    with _read() as c:
-        rows = c.execute(
-            "SELECT idx, handle, address, status, expires_at, renewal_until, owner FROM handles"
-            " WHERE idx BETWEEN ? AND ? ORDER BY idx",
-            (from_index, last),
-        ).fetchall()
+    def _extra(c, rows, complete, last):
         size = _handles_size(c)
         height, when = _meta(c, "handles_height"), _meta(c, "handles_time")
-        response.headers["Cache-Control"] = TIP
         return {
-            "fields": ["handle", "address", "status", "expires_at", "renewal_until", "owner"],
-            "synced_height": _synced(c),
             "height": int(height) if height else None,
             "time": int(when) if when else None,
             "size": size,
-            # The snapshot is behind a handle event the index has seen
-            # (audit-5 L5): a handle may name another address by now. A
-            # wallet should not pay a handle from a stale directory.
             "stale": store_mod.handles_stale(c, config.HANDLES_STALE_BLOCKS),
-            "from_index": from_index,
-            "next_index": rows[-1][0] + 1 if rows else from_index,
-            # This page reaches the end of the directory: nothing to ask after it.
             "last_page": last + 1 >= size,
-            "handles": [list(r[1:]) for r in rows],
         }
+
+    return _aligned_stream(
+        response,
+        "SELECT idx, handle, address, status, expires_at, renewal_until, owner FROM handles"
+        " WHERE idx BETWEEN ? AND ? ORDER BY idx",
+        from_index,
+        limit,
+        cursor_name="from_index",
+        next_name="next_index",
+        fields=["handle", "address", "status", "expires_at", "renewal_until", "owner"],
+        items_key="handles",
+        format_row=lambda r: list(r[1:]),
+        cache_control=lambda c, rows, complete: TIP,
+        include_complete=False,
+        extra=_extra,
+    )
 
 
 router.include_router(chain)

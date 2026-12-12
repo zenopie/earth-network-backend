@@ -23,51 +23,20 @@ level.
 import argparse
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 
-HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_BIN = os.path.dirname(os.path.abspath(__file__))
+if _BIN not in sys.path:
+    sys.path.insert(0, _BIN)
+
+from _akash import HERE, load_env, redact  # noqa: E402
+
 API = "https://console-api.akash.network/v1"
-
-
-def env() -> dict:
-    out = {}
-    for line in open(os.path.join(HERE, ".env")):
-        line = line.strip()
-        if line and not line.startswith("#") and "=" in line:
-            k, v = line.split("=", 1)
-            out[k.strip()] = v.strip().strip("'\"")
-    return out
-
-
-# A value runs to a quote, backslash, comma, bracket or line end, not to a
-# space: a mnemonic is twelve or more words.
-_SECRET = re.compile(r'((?:MNEMONIC|TOKEN|API_KEY)[^\s",]*=)[^"\\,\]\n]+')
-
-
-def redact(raw: str) -> str:
-    """An error body with the secrets cut out, as deploy.sh prints it (audit-5 L9).
-
-    The Console API echoes the SDL and manifest in its errors, and both
-    carry the injected GAS_WALLET_MNEMONIC, TUNNEL_TOKEN and CHAIN_EDGE_TOKEN
-    (R4-E-4: any *TOKEN*= is cut).
-    """
-    raw = _SECRET.sub(r"\1<redacted>", raw)
-    try:
-        d = json.loads(raw)
-    except ValueError:
-        return raw[:800]
-    if isinstance(d, dict):
-        for k in ("manifest", "sdl"):
-            if isinstance(d.get("data"), dict) and k in d["data"]:
-                d["data"][k] = "<redacted>"
-            if k in d:
-                d[k] = "<redacted>"
-    return json.dumps(d)[:800]
 
 
 def call(method: str, path: str, key: str, body=None) -> tuple[int, dict]:
@@ -102,7 +71,7 @@ def main():
     ap.add_argument("--provider", required=True)
     ap.add_argument("--deposit", type=float, default=5)
     a = ap.parse_args()
-    e = env()
+    e = load_env(HERE, required=("AKASH_API_KEY",))
     key = e["AKASH_API_KEY"]
 
     digest = subprocess.check_output([os.path.join(HERE, "bin/digest.sh"), a.tag], text=True).strip()

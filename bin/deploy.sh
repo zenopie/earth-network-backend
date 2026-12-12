@@ -22,9 +22,8 @@ MODE="${2:-}"
 # Read rather than source. An unquoted 24-word mnemonic in .env is executed as a
 # command line by `source`, which is how two of its words once turned up as
 # "command not found".
-envget() { sed -n "s/^$1=//p" "$HERE/.env" | head -1 | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'$//"; }
-AKASH_API_KEY="$(envget AKASH_API_KEY)"
-DSEQ="$(envget DSEQ)"
+AKASH_API_KEY="$(python3 "$HERE/bin/_akash.py" get-env AKASH_API_KEY)"
+DSEQ="$(python3 "$HERE/bin/_akash.py" get-env DSEQ)"
 : "${AKASH_API_KEY:?set AKASH_API_KEY in .env}"
 : "${DSEQ:?set DSEQ in .env — the deployment to update}"
 
@@ -59,19 +58,7 @@ CODE=$(curl -sS -m 180 -X PUT \
 case "$CODE" in
   2??) echo "deployed $TAG to $DSEQ" ;;
   *)   echo "deploy failed (http $CODE)" >&2
-       python3 -c "
-import json,re,sys
-raw=open(sys.argv[1]).read()
-raw=re.sub(r'((?:MNEMONIC|TOKEN|API_KEY)[^\s\",]*=)[^\"\\\\,\]\n]+', r'\1<redacted>', raw)
-try:
-    d=json.loads(raw)
-    for k in ('manifest','sdl'):
-        if isinstance(d,dict):
-            if k in d.get('data',{}): d['data'][k]='<redacted>'
-            if k in d: d[k]='<redacted>'
-    raw=json.dumps(d)
-except Exception: pass
-sys.stderr.write(raw[:800]+chr(10))
-" "$WORK/resp.json"
+       python3 "$HERE/bin/_akash.py" redact "$WORK/resp.json" 800 >&2
+       echo >&2
        exit 1 ;;
 esac

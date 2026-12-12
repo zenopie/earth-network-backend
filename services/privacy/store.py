@@ -45,169 +45,9 @@ import threading
 from contextlib import contextmanager
 
 from .events import ZERO32, BlockDelta
+from .schema import SCHEMA, schema_columns
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS meta (
-    key   TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
--- Only the blocks something reads (audit-5 L7): the last applied one (its
--- hash is what the next block must name as parent) and every height that
--- appended an identity leaf (the identity stream serves its time). Every
--- other row is deleted once the next block is applied (a row a block would
--- be several hundred MB a year on the volume the replay DB shares).
-CREATE TABLE IF NOT EXISTS blocks (
-    height INTEGER PRIMARY KEY,
-    hash   TEXT NOT NULL,
-    time   INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS notes (
-    position   INTEGER PRIMARY KEY,
-    cm         BLOB NOT NULL,
-    ciphertext BLOB NOT NULL,       -- empty for an open note
-    height     INTEGER NOT NULL,
-    amount     TEXT,
-    owner_pk   BLOB,                -- an open note's public opening (the
-    rho        BLOB,                -- referral note): all three or none
-    rcm        BLOB
-);
-CREATE INDEX IF NOT EXISTS notes_by_height ON notes (height);
-CREATE TABLE IF NOT EXISTS nullifiers (
-    seq    INTEGER PRIMARY KEY,
-    nf     BLOB NOT NULL UNIQUE,
-    height INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS nullifiers_by_height ON nullifiers (height, seq);
-CREATE TABLE IF NOT EXISTS identity_leaves (
-    idx           INTEGER PRIMARY KEY,
-    leaf          BLOB NOT NULL,
-    height        INTEGER NOT NULL,
-    zeroed_height INTEGER
-);
-CREATE INDEX IF NOT EXISTS identity_leaves_by_height ON identity_leaves (height);
-CREATE TABLE IF NOT EXISTS identity_writes (
-    seq    INTEGER PRIMARY KEY,
-    idx    INTEGER NOT NULL,
-    leaf   BLOB NOT NULL,
-    height INTEGER NOT NULL,
-    zeroed INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS identity_zeroings ON identity_writes (zeroed, height, seq);
-CREATE TABLE IF NOT EXISTS note_roots (
-    height    INTEGER PRIMARY KEY,
-    root      BLOB NOT NULL,
-    tree_size INTEGER NOT NULL,
-    time      INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS identity_roots (
-    height    INTEGER PRIMARY KEY,
-    root      BLOB NOT NULL,
-    tree_size INTEGER NOT NULL,
-    time      INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS rates (
-    height      INTEGER NOT NULL,
-    validator   TEXT NOT NULL,
-    epoch       INTEGER,
-    rate        TEXT NOT NULL,
-    supply      TEXT NOT NULL,
-    rewards     TEXT NOT NULL,
-    delegated   TEXT NOT NULL,
-    undelegated TEXT NOT NULL,
-    PRIMARY KEY (height, validator)
-);
--- Every stake note is a stake proof output with its 201-byte wallet stake
--- ciphertext (the chain mints none).
-CREATE TABLE IF NOT EXISTS stake_notes (
-    position   INTEGER PRIMARY KEY,
-    cm         BLOB NOT NULL,
-    height     INTEGER NOT NULL,
-    ciphertext BLOB NOT NULL
-);
-CREATE INDEX IF NOT EXISTS stake_notes_by_height ON stake_notes (height);
--- The stake nullifier tree's values: idx is the leaf index the chain gave
--- each (1, 2, 3, ... in insertion order; leaf 0 is the sentinel).
-CREATE TABLE IF NOT EXISTS stake_nullifiers (
-    idx    INTEGER PRIMARY KEY,
-    nf     BLOB NOT NULL UNIQUE,
-    height INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS stake_nullifiers_by_height ON stake_nullifiers (height, idx);
-CREATE TABLE IF NOT EXISTS stake_snapshots (
-    proposal_id INTEGER PRIMARY KEY,
-    height      INTEGER NOT NULL,
-    root        BLOB NOT NULL,      -- empty when the stake note tree had no root yet
-    tree_size   INTEGER NOT NULL,
-    nf_root     BLOB NOT NULL,
-    nf_size     INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS stake_snapshots_by_height ON stake_snapshots (height, proposal_id);
--- The slash debt tree (zk/debt): one row per slashed private redelegation,
--- idx its leaf (1, 2, ... in insertion order; leaf 0 is the sentinel), with
--- its latest retained. height: the block that wrote it first; updated_height:
--- the last (a later slash of the same move rewrites it, retained falling).
-CREATE TABLE IF NOT EXISTS debt_rows (
-    idx            INTEGER PRIMARY KEY,
-    key            BLOB NOT NULL UNIQUE,
-    retained       INTEGER NOT NULL,
-    height         INTEGER NOT NULL,
-    updated_height INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS debt_rows_by_updated ON debt_rows (updated_height);
--- Every debt row write in chain order, with the root the chain emitted after
--- it (bin/verify-trees.py replays them).
-CREATE TABLE IF NOT EXISTS debt_writes (
-    seq      INTEGER PRIMARY KEY,
-    idx      INTEGER NOT NULL,
-    key      BLOB NOT NULL,
-    retained INTEGER NOT NULL,
-    height   INTEGER NOT NULL,
-    root     BLOB NOT NULL
-);
-CREATE TABLE IF NOT EXISTS stake_roots (
-    height    INTEGER PRIMARY KEY,
-    root      BLOB NOT NULL,
-    tree_size INTEGER NOT NULL,
-    time      INTEGER NOT NULL
-);
--- The handle directory at meta handles_height (block time handles_time), in
--- handle order; idx is the row's place in it (0, 1, 2, ...).
-CREATE TABLE IF NOT EXISTS handles (
-    idx           INTEGER PRIMARY KEY,
-    handle        TEXT NOT NULL UNIQUE,
-    address       TEXT NOT NULL,
-    status        TEXT NOT NULL,
-    expires_at    INTEGER NOT NULL,
-    renewal_until INTEGER NOT NULL,
-    owner         TEXT NOT NULL      -- 64 lowercase hex, "" for a handle never claimed
-);
--- A directory being read (services/privacy/indexer), page by page; swapped
--- into handles whole once every page has arrived.
-CREATE TABLE IF NOT EXISTS handles_staging (
-    idx           INTEGER PRIMARY KEY,
-    handle        TEXT NOT NULL UNIQUE,
-    address       TEXT NOT NULL,
-    status        TEXT NOT NULL,
-    expires_at    INTEGER NOT NULL,
-    renewal_until INTEGER NOT NULL,
-    owner         TEXT NOT NULL      -- 64 lowercase hex, "" for a handle never claimed
-);
-CREATE INDEX IF NOT EXISTS rates_by_epoch ON rates (epoch, validator);
-CREATE INDEX IF NOT EXISTS rates_by_validator ON rates (validator, height);
-"""
-
-
-def _columns() -> dict[str, list[str]]:
-    """Each SCHEMA table's columns, in order."""
-    mem = sqlite3.connect(":memory:")
-    mem.executescript(SCHEMA)
-    tables = [r[0] for r in mem.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
-    out = {t: [r[1] for r in mem.execute(f"PRAGMA table_info({t})")] for t in tables}
-    mem.close()
-    return out
-
-
-_COLUMNS = _columns()
+_COLUMNS = schema_columns()
 
 
 class Inconsistent(Exception):
@@ -345,180 +185,184 @@ class Store:
             else:
                 self.conn.execute("COMMIT")
 
+    @staticmethod
+    def _apply_block_header(c: sqlite3.Connection, d: BlockDelta, last: int) -> None:
+        c.execute("INSERT INTO blocks (height, hash, time) VALUES (?, ?, ?)", (d.height, d.hash, d.time))
+        if last:
+            # The block before is no longer the last; keep it only if
+            # the identity stream joins against it.
+            c.execute("DELETE FROM blocks WHERE height = ? AND NOT EXISTS"
+                      " (SELECT 1 FROM identity_leaves WHERE height = ?)", (last, last))
+
+    @staticmethod
+    def _apply_pool(c: sqlite3.Connection, d: BlockDelta, last: int) -> None:
+        (notes,) = c.execute("SELECT COALESCE(MAX(position) + 1, 0) FROM notes").fetchone()
+        for n in d.notes:
+            if n.position != notes:
+                raise Inconsistent(
+                    f"block {d.height}: note at position {n.position}, expected {notes}"
+                    + (" (history before the start height is missing)" if not last and notes == 0 else "")
+                )
+            c.execute("INSERT INTO notes (position, cm, ciphertext, height, amount, owner_pk, rho, rcm)"
+                      " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                      (n.position, n.cm, n.ciphertext, d.height, n.amount, n.owner_pk, n.rho, n.rcm))
+            notes += 1
+
+        for nf in d.nullifiers:
+            try:
+                c.execute("INSERT INTO nullifiers (nf, height) VALUES (?, ?)", (nf, d.height))
+            except sqlite3.IntegrityError as exc:
+                raise Inconsistent(f"block {d.height}: nullifier {nf.hex()} spent twice") from exc
+
+        if d.note_root is not None:
+            if d.note_root.tree_size != notes:
+                raise Inconsistent(f"block {d.height}: note root at size {d.note_root.tree_size}, indexed {notes}")
+            c.execute("INSERT INTO note_roots (height, root, tree_size, time) VALUES (?, ?, ?, ?)",
+                      (d.height, d.note_root.root, d.note_root.tree_size, d.time))
+
+    @staticmethod
+    def _apply_identity(c: sqlite3.Connection, d: BlockDelta, last: int) -> None:
+        (ids,) = c.execute("SELECT COALESCE(MAX(idx) + 1, 0) FROM identity_leaves").fetchone()
+        for w in d.identity:
+            zero = w.leaf == ZERO32
+            if w.index == ids:
+                c.execute("INSERT INTO identity_leaves (idx, leaf, height, zeroed_height) VALUES (?, ?, ?, ?)",
+                          (w.index, w.leaf, d.height, d.height if zero else None))
+                ids += 1
+                zeroing = False
+            elif w.index < ids and zero:
+                c.execute("UPDATE identity_leaves SET zeroed_height = COALESCE(zeroed_height, ?) WHERE idx = ?",
+                          (d.height, w.index))
+                zeroing = True
+            elif w.index < ids:
+                raise Inconsistent(f"block {d.height}: identity leaf {w.index} rewritten with a non-zero value")
+            else:
+                raise Inconsistent(
+                    f"block {d.height}: identity leaf at index {w.index}, expected {ids}"
+                    + (" (history before the start height is missing)" if not last and ids == 0 else "")
+                )
+            c.execute("INSERT INTO identity_writes (idx, leaf, height, zeroed) VALUES (?, ?, ?, ?)",
+                      (w.index, w.leaf, d.height, 1 if zeroing else 0))
+
+        if d.identity_root is not None:
+            if d.identity_root.tree_size != ids:
+                raise Inconsistent(f"block {d.height}: identity root at size {d.identity_root.tree_size}, indexed {ids}")
+            c.execute("INSERT INTO identity_roots (height, root, tree_size, time) VALUES (?, ?, ?, ?)",
+                      (d.height, d.identity_root.root, d.identity_root.tree_size, d.time))
+
+    @staticmethod
+    def _apply_stake(c: sqlite3.Connection, d: BlockDelta, last: int) -> None:
+        (stakes,) = c.execute("SELECT COALESCE(MAX(position) + 1, 0) FROM stake_notes").fetchone()
+        for n in d.stake_notes:
+            if n.position != stakes:
+                raise Inconsistent(
+                    f"block {d.height}: stake note at position {n.position}, expected {stakes}"
+                    + (" (history before the start height is missing)" if not last and stakes == 0 else "")
+                )
+            c.execute("INSERT INTO stake_notes (position, cm, height, ciphertext) VALUES (?, ?, ?, ?)",
+                      (n.position, n.cm, d.height, n.ciphertext))
+            stakes += 1
+
+        # Leaf indexes exactly in sequence from 1 (leaf 0 is the sentinel).
+        (nf_next,) = c.execute("SELECT COALESCE(MAX(idx) + 1, 1) FROM stake_nullifiers").fetchone()
+        for n in d.stake_nullifiers:
+            if n.index != nf_next:
+                raise Inconsistent(
+                    f"block {d.height}: stake nullifier {n.nf.hex()} at leaf {n.index}, expected {nf_next}"
+                    + (" (history before the start height is missing)" if not last and nf_next == 1 else "")
+                )
+            try:
+                c.execute("INSERT INTO stake_nullifiers (idx, nf, height) VALUES (?, ?, ?)", (n.index, n.nf, d.height))
+            except sqlite3.IntegrityError as exc:
+                raise Inconsistent(f"block {d.height}: stake nullifier {n.nf.hex()} spent twice") from exc
+            nf_next += 1
+
+        for sn in d.snapshots:
+            if sn.nf_size > nf_next or sn.nf_size == 1:
+                raise Inconsistent(f"block {d.height}: proposal {sn.proposal_id} snapshot at nullifier tree size "
+                                   f"{sn.nf_size}, indexed {nf_next if nf_next > 1 else 0}")
+            if sn.tree_size > stakes:
+                raise Inconsistent(f"block {d.height}: proposal {sn.proposal_id} snapshot at stake tree size "
+                                   f"{sn.tree_size}, indexed {stakes}")
+            try:
+                c.execute("INSERT INTO stake_snapshots (proposal_id, height, root, tree_size, nf_root, nf_size)"
+                          " VALUES (?, ?, ?, ?, ?, ?)",
+                          (sn.proposal_id, d.height, sn.root, sn.tree_size, sn.nf_root, sn.nf_size))
+            except sqlite3.IntegrityError as exc:
+                raise Inconsistent(f"block {d.height}: proposal {sn.proposal_id} snapshotted twice") from exc
+
+        if d.stake_root is not None:
+            if d.stake_root.tree_size != stakes:
+                raise Inconsistent(f"block {d.height}: stake root at size {d.stake_root.tree_size}, indexed {stakes}")
+            c.execute("INSERT INTO stake_roots (height, root, tree_size, time) VALUES (?, ?, ?, ?)",
+                      (d.height, d.stake_root.root, d.stake_root.tree_size, d.time))
+
+    @staticmethod
+    def _apply_debt_rows(c: sqlite3.Connection, d: BlockDelta, last: int) -> None:
+        # Debt rows: a new key at exactly the next leaf (1, 2, ...), a known key
+        # at its own leaf with a retained that has not risen (zk/debt Set).
+        (debt_next,) = c.execute("SELECT COALESCE(MAX(idx) + 1, 1) FROM debt_rows").fetchone()
+        for r in d.debt_rows:
+            row = c.execute("SELECT idx, retained FROM debt_rows WHERE key = ?", (r.key,)).fetchone()
+            if row is None:
+                if r.index != debt_next:
+                    raise Inconsistent(
+                        f"block {d.height}: debt row {r.key.hex()} at leaf {r.index}, expected {debt_next}"
+                        + (" (history before the start height is missing)" if not last and debt_next == 1 else ""))
+                c.execute("INSERT INTO debt_rows (idx, key, retained, height, updated_height) VALUES (?, ?, ?, ?, ?)",
+                          (r.index, r.key, r.retained, d.height, d.height))
+                debt_next += 1
+            else:
+                if r.index != row[0]:
+                    raise Inconsistent(f"block {d.height}: debt row {r.key.hex()} rewritten at leaf {r.index}, "
+                                       f"indexed at {row[0]}")
+                if r.retained > row[1]:
+                    raise Inconsistent(f"block {d.height}: debt row {r.key.hex()} rose from {row[1]} to {r.retained}")
+                c.execute("UPDATE debt_rows SET retained = ?, updated_height = ? WHERE idx = ?",
+                          (r.retained, d.height, r.index))
+            c.execute("INSERT INTO debt_writes (idx, key, retained, height, root) VALUES (?, ?, ?, ?, ?)",
+                      (r.index, r.key, r.retained, d.height, r.root))
+
+    @staticmethod
+    def _apply_rates_and_meta(c: sqlite3.Connection, d: BlockDelta, last: int) -> None:
+        row = c.execute("SELECT value FROM meta WHERE key = 'sweep_epoch'").fetchone()
+        sweep = d.epoch_ended if d.epoch_ended is not None else (int(row[0]) if row else None)
+        for r in d.rates:
+            c.execute(
+                "INSERT OR REPLACE INTO rates (height, validator, epoch, rate, supply, rewards, delegated, undelegated)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (d.height, r.validator, r.epoch if r.epoch is not None else sweep,
+                 r.rate, r.supply, r.rewards, r.delegated, r.undelegated),
+            )
+        if d.epoch_ended is not None:
+            c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('sweep_epoch', ?)", (str(d.epoch_ended),))
+
+        if d.handles_changed:
+            c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('handles_changed_height', ?)", (str(d.height),))
+            # The first handle event the snapshot has not caught up with:
+            # staleness is measured from it (audit-6 L2).
+            c.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('handles_pending_height', ?)",
+                      (str(d.height),))
+
+        if not last:
+            c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('start_height', ?)", (str(d.height),))
+        c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('last_height', ?)", (str(d.height),))
+        c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('last_time', ?)", (str(d.time),))
+
     def apply(self, d: BlockDelta) -> bool:
-        """Applies one block. False (and nothing written) if already applied."""
+        """Applies one block atomically. False (and nothing written) if already applied."""
         with self._tx() as c:
             last = int((c.execute("SELECT value FROM meta WHERE key = 'last_height'").fetchone() or [0])[0])
             if last and d.height <= last:
                 return False
             if last and d.height != last + 1:
                 raise Inconsistent(f"block {d.height} after {last}: blocks must be applied in order")
-            (notes,) = c.execute("SELECT COALESCE(MAX(position) + 1, 0) FROM notes").fetchone()
-            (ids,) = c.execute("SELECT COALESCE(MAX(idx) + 1, 0) FROM identity_leaves").fetchone()
-            (stakes,) = c.execute("SELECT COALESCE(MAX(position) + 1, 0) FROM stake_notes").fetchone()
-
-            c.execute("INSERT INTO blocks (height, hash, time) VALUES (?, ?, ?)", (d.height, d.hash, d.time))
-            if last:
-                # The block before is no longer the last; keep it only if
-                # the identity stream joins against it.
-                c.execute("DELETE FROM blocks WHERE height = ? AND NOT EXISTS"
-                          " (SELECT 1 FROM identity_leaves WHERE height = ?)", (last, last))
-
-            for n in d.notes:
-                if n.position != notes:
-                    raise Inconsistent(
-                        f"block {d.height}: note at position {n.position}, expected {notes}"
-                        + (" (history before the start height is missing)" if not last and notes == 0 else "")
-                    )
-                c.execute("INSERT INTO notes (position, cm, ciphertext, height, amount, owner_pk, rho, rcm)"
-                          " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                          (n.position, n.cm, n.ciphertext, d.height, n.amount, n.owner_pk, n.rho, n.rcm))
-                notes += 1
-
-            for nf in d.nullifiers:
-                try:
-                    c.execute("INSERT INTO nullifiers (nf, height) VALUES (?, ?)", (nf, d.height))
-                except sqlite3.IntegrityError as exc:
-                    raise Inconsistent(f"block {d.height}: nullifier {nf.hex()} spent twice") from exc
-
-            for w in d.identity:
-                zero = w.leaf == ZERO32
-                if w.index == ids:
-                    # An append. (A zero leaf is never appended; if one were,
-                    # it is still just an empty slot.)
-                    c.execute("INSERT INTO identity_leaves (idx, leaf, height, zeroed_height) VALUES (?, ?, ?, ?)",
-                              (w.index, w.leaf, d.height, d.height if zero else None))
-                    ids += 1
-                    zeroing = False
-                elif w.index < ids and zero:
-                    c.execute("UPDATE identity_leaves SET zeroed_height = COALESCE(zeroed_height, ?) WHERE idx = ?",
-                              (d.height, w.index))
-                    zeroing = True
-                elif w.index < ids:
-                    raise Inconsistent(f"block {d.height}: identity leaf {w.index} rewritten with a non-zero value")
-                else:
-                    raise Inconsistent(
-                        f"block {d.height}: identity leaf at index {w.index}, expected {ids}"
-                        + (" (history before the start height is missing)" if not last and ids == 0 else "")
-                    )
-                c.execute("INSERT INTO identity_writes (idx, leaf, height, zeroed) VALUES (?, ?, ?, ?)",
-                          (w.index, w.leaf, d.height, 1 if zeroing else 0))
-
-            if d.note_root is not None:
-                if d.note_root.tree_size != notes:
-                    raise Inconsistent(f"block {d.height}: note root at size {d.note_root.tree_size}, indexed {notes}")
-                c.execute("INSERT INTO note_roots (height, root, tree_size, time) VALUES (?, ?, ?, ?)",
-                          (d.height, d.note_root.root, d.note_root.tree_size, d.time))
-            if d.identity_root is not None:
-                if d.identity_root.tree_size != ids:
-                    raise Inconsistent(f"block {d.height}: identity root at size {d.identity_root.tree_size}, indexed {ids}")
-                c.execute("INSERT INTO identity_roots (height, root, tree_size, time) VALUES (?, ?, ?, ?)",
-                          (d.height, d.identity_root.root, d.identity_root.tree_size, d.time))
-
-            for n in d.stake_notes:
-                if n.position != stakes:
-                    raise Inconsistent(
-                        f"block {d.height}: stake note at position {n.position}, expected {stakes}"
-                        + (" (history before the start height is missing)" if not last and stakes == 0 else "")
-                    )
-                c.execute("INSERT INTO stake_notes (position, cm, height, ciphertext) VALUES (?, ?, ?, ?)",
-                          (n.position, n.cm, d.height, n.ciphertext))
-                stakes += 1
-
-            # Leaf indexes exactly in sequence from 1 (leaf 0 is the
-            # sentinel): wallets rebuild the indexed tree in this order, so a
-            # gap or a repeat would give every later root wrongly.
-            (nf_next,) = c.execute("SELECT COALESCE(MAX(idx) + 1, 1) FROM stake_nullifiers").fetchone()
-            for n in d.stake_nullifiers:
-                if n.index != nf_next:
-                    raise Inconsistent(
-                        f"block {d.height}: stake nullifier {n.nf.hex()} at leaf {n.index}, expected {nf_next}"
-                        + (" (history before the start height is missing)" if not last and nf_next == 1 else "")
-                    )
-                try:
-                    c.execute("INSERT INTO stake_nullifiers (idx, nf, height) VALUES (?, ?, ?)", (n.index, n.nf, d.height))
-                except sqlite3.IntegrityError as exc:
-                    raise Inconsistent(f"block {d.height}: stake nullifier {n.nf.hex()} spent twice") from exc
-                nf_next += 1
-
-            for sn in d.snapshots:
-                # A snapshot takes the nullifier tree as recorded at the end
-                # of an earlier block, so it can never be past what is indexed.
-                if sn.nf_size > nf_next or sn.nf_size == 1:
-                    raise Inconsistent(f"block {d.height}: proposal {sn.proposal_id} snapshot at nullifier tree size "
-                                       f"{sn.nf_size}, indexed {nf_next if nf_next > 1 else 0}")
-                if sn.tree_size > stakes:
-                    raise Inconsistent(f"block {d.height}: proposal {sn.proposal_id} snapshot at stake tree size "
-                                       f"{sn.tree_size}, indexed {stakes}")
-                try:
-                    c.execute("INSERT INTO stake_snapshots (proposal_id, height, root, tree_size, nf_root, nf_size)"
-                              " VALUES (?, ?, ?, ?, ?, ?)",
-                              (sn.proposal_id, d.height, sn.root, sn.tree_size, sn.nf_root, sn.nf_size))
-                except sqlite3.IntegrityError as exc:
-                    raise Inconsistent(f"block {d.height}: proposal {sn.proposal_id} snapshotted twice") from exc
-
-            # Debt rows: a new key at exactly the next leaf (1, 2, ...), a
-            # known key at its own leaf with a retained that has not risen
-            # (a row only ever loses value; zk/debt Set).
-            (debt_next,) = c.execute("SELECT COALESCE(MAX(idx) + 1, 1) FROM debt_rows").fetchone()
-            for r in d.debt_rows:
-                row = c.execute("SELECT idx, retained FROM debt_rows WHERE key = ?", (r.key,)).fetchone()
-                if row is None:
-                    if r.index != debt_next:
-                        raise Inconsistent(
-                            f"block {d.height}: debt row {r.key.hex()} at leaf {r.index}, expected {debt_next}"
-                            + (" (history before the start height is missing)" if not last and debt_next == 1 else ""))
-                    c.execute("INSERT INTO debt_rows (idx, key, retained, height, updated_height) VALUES (?, ?, ?, ?, ?)",
-                              (r.index, r.key, r.retained, d.height, d.height))
-                    debt_next += 1
-                else:
-                    if r.index != row[0]:
-                        raise Inconsistent(f"block {d.height}: debt row {r.key.hex()} rewritten at leaf {r.index}, "
-                                           f"indexed at {row[0]}")
-                    if r.retained > row[1]:
-                        raise Inconsistent(f"block {d.height}: debt row {r.key.hex()} rose from {row[1]} to {r.retained}")
-                    c.execute("UPDATE debt_rows SET retained = ?, updated_height = ? WHERE idx = ?",
-                              (r.retained, d.height, r.index))
-                c.execute("INSERT INTO debt_writes (idx, key, retained, height, root) VALUES (?, ?, ?, ?, ?)",
-                          (r.index, r.key, r.retained, d.height, r.root))
-
-            if d.stake_root is not None:
-                if d.stake_root.tree_size != stakes:
-                    raise Inconsistent(f"block {d.height}: stake root at size {d.stake_root.tree_size}, indexed {stakes}")
-                c.execute("INSERT INTO stake_roots (height, root, tree_size, time) VALUES (?, ?, ?, ?)",
-                          (d.height, d.stake_root.root, d.stake_root.tree_size, d.time))
-
-            # A validator event with no epoch event after it in its block is
-            # a book of the epoch whose sweep is still going (past 200
-            # validators the sweep spans blocks, x/shieldedstaking
-            # EpochValidatorLimit): the epoch the last epoch event ended.
-            # (An epoch end that failed outright before its event, retried
-            # next block, is labelled the same way; the chain logs that as
-            # a shieldedstaking_epoch_failure.)
-            row = c.execute("SELECT value FROM meta WHERE key = 'sweep_epoch'").fetchone()
-            sweep = d.epoch_ended if d.epoch_ended is not None else (int(row[0]) if row else None)
-            for r in d.rates:
-                c.execute(
-                    "INSERT OR REPLACE INTO rates (height, validator, epoch, rate, supply, rewards, delegated, undelegated)"
-                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (d.height, r.validator, r.epoch if r.epoch is not None else sweep,
-                     r.rate, r.supply, r.rewards, r.delegated, r.undelegated),
-                )
-            if d.epoch_ended is not None:
-                c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('sweep_epoch', ?)", (str(d.epoch_ended),))
-
-            if d.handles_changed:
-                c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('handles_changed_height', ?)", (str(d.height),))
-                # The first handle event the snapshot has not caught up
-                # with: staleness is measured from it (audit-6 L2), kept
-                # until a snapshot at or past it is committed.
-                c.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('handles_pending_height', ?)",
-                          (str(d.height),))
-
-            if not last:
-                c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('start_height', ?)", (str(d.height),))
-            c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('last_height', ?)", (str(d.height),))
-            c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('last_time', ?)", (str(d.time),))
+            self._apply_block_header(c, d, last)
+            self._apply_pool(c, d, last)
+            self._apply_identity(c, d, last)
+            self._apply_stake(c, d, last)
+            self._apply_debt_rows(c, d, last)
+            self._apply_rates_and_meta(c, d, last)
         return True
 
     def handles_due(self, max_age: int) -> bool:
@@ -569,10 +413,6 @@ class Store:
             c.execute("DELETE FROM handles_staging")
             for k, v in (("handles_height", height), ("handles_time", time), ("handles_size", size)):
                 c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (k, str(v)))
-            # A snapshot at height covers every handle event up to it. One
-            # after it (none today: the snapshot is read at the last applied
-            # height and committed before the next block) stays pending, as
-            # the height right after the snapshot.
             row = c.execute("SELECT value FROM meta WHERE key = 'handles_changed_height'").fetchone()
             if row and int(row[0]) > height:
                 c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('handles_pending_height', ?)",

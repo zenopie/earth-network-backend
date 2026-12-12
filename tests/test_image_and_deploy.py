@@ -90,12 +90,18 @@ def test_create_redacts_console_errors():
 
 
 def test_deploy_sh_redacts_the_edge_token():
-    """bin/deploy.sh's inline redaction covers every *TOKEN* (R4-E-4)."""
-    import re
+    """bin/deploy.sh delegates error redaction to bin/_akash.py, which covers every *TOKEN* (R4-E-4)."""
+    import subprocess
+    import sys
     src = open(os.path.join(_ROOT, "bin", "deploy.sh")).read()
-    assert "(?:MNEMONIC|TOKEN|API_KEY)" in src
-    pat = re.compile(r'((?:MNEMONIC|TOKEN|API_KEY)[^\s",]*=)[^"\\,\]\n]+')
-    assert "secretvalue" not in pat.sub(r"\1<redacted>", "CHAIN_EDGE_TOKEN=secretvalue")
+    assert 'bin/_akash.py" redact' in src
+    out = subprocess.check_output(
+        [sys.executable, os.path.join(_ROOT, "bin", "_akash.py"), "redact"],
+        input="CHAIN_EDGE_TOKEN=secretvalue\nGAS_WALLET_MNEMONIC=one two three\n",
+        text=True,
+    )
+    assert "secretvalue" not in out
+    assert "one" not in out and "two" not in out and "three" not in out
 
 
 def test_earthd_pin_is_one_version_and_sha_and_refuses_pre_relaunch():

@@ -641,33 +641,57 @@ def _check_move(a: dict[str, str], what: str, new_key: str, old_key: str) -> Non
         raise EventError(f"{what}: {new_key} and {old_key} are the same")
 
 
-def parse_block(height: int, time: int, block_hash: str, results: dict) -> BlockDelta:
-    if int(results.get("height", height)) != height:
-        raise EventError(f"block_results for height {results.get('height')}, asked {height}")
-    d = BlockDelta(height=height, time=time, hash=block_hash)
-    month = vintages.month_of(time)  # the block's stake vintage (v1.3.0)
-    notes_by_pos: dict[int, Note] = {}
-    mint_module: dict[int, str] = {}  # position -> shielded_mint module
-    pending_rates: list[Rate] = []
-    unmatched_row: DebtRow | None = None    # a debt row awaiting its move_slashed
-    slashed: list[tuple[str, str, int]] = []  # (src, dst, debt) since the last slash_debt
-    move_keys: list[bytes] = []               # shieldedstaking_redelegate move keys
-    for ev in ordered_events(results):
+class _BlockAccumulator:
+    """Accumulates one block's ordered events into a validated BlockDelta."""
+
+    def __init__(self, height: int, time: int, block_hash: str):
+        self.height = height
+        self.time = time
+        self.month = vintages.month_of(time)  # the block's stake vintage (v1.3.0)
+        self.delta = BlockDelta(height=height, time=time, hash=block_hash)
+        self.notes_by_pos: dict[int, Note] = {}
+        self.mint_module: dict[int, str] = {}        # position -> shielded_mint module
+        self.pending_rates: list[Rate] = []
+        self.unmatched_row: DebtRow | None = None    # a debt row awaiting its move_slashed
+        self.slashed: list[tuple[str, str, int]] = []  # (src, dst, debt) since the last slash_debt
+        self.move_keys: list[bytes] = []             # shieldedstaking_redelegate move keys
+
+    def consume(self, ev: dict) -> None:
         t = ev.get("type")
+        if not t:
+            return
+        for handler in (
+            self._on_pool_event,
+            self._on_identity_event,
+            self._on_allocation_event,
+            self._on_debt_event,
+            self._on_vintage_event,
+            self._on_stake_event,
+        ):
+            if handler(t, ev):
+                return
+
+    def _on_pool_event(self, t: str, ev: dict) -> bool:
+        d = self.delta
         if t == "shielded_note":
             a = _attrs(ev)
             ct = _b64(a.get("ciphertext", ""), "shielded_note ciphertext")
-            n = Note(_int(a.get("position"), "shielded_note position"), _hex32(a.get("commitment", ""), "shielded_note commitment"), ct)
+            n = Note(
+                _int(a.get("position"), "shielded_note position"),
+                _hex32(a.get("commitment", ""), "shielded_note commitment"),
+                ct,
+            )
             d.notes.append(n)
-            notes_by_pos[n.position] = n
-        elif t in ("shielded_shield", "shielded_mint"):
+            self.notes_by_pos[n.position] = n
+            return True
+        if t in ("shielded_shield", "shielded_mint"):
             a = _attrs(ev)
-            n = notes_by_pos.get(_int(a.get("position"), f"{t} position"))
+            n = self.notes_by_pos.get(_int(a.get("position"), f"{t} position"))
             if n is None:
                 raise EventError(f"{t} names position {a.get('position')}, not a note of this block")
             n.amount = a.get("amount") or None
             if t == "shielded_mint":
-                mint_module[n.position] = a.get("module", "")
+                self.mint_module[n.position] = a.get("module", "")
             if "ciphertext" in a and _b64(a["ciphertext"], f"{t} ciphertext") != n.ciphertext:
                 raise EventError(f"{t} at position {n.position}: ciphertext differs from its shielded_note's")
             if t == "shielded_mint" and ("owner_pk" in a or "rho" in a or "rcm" in a):
@@ -676,157 +700,243 @@ def parse_block(height: int, time: int, block_hash: str, results: dict) -> Block
                 n.owner_pk = _hex32(a.get("owner_pk", ""), "shielded_mint owner_pk")
                 n.rho = _hex32(a.get("rho", ""), "shielded_mint rho")
                 n.rcm = _hex32(a.get("rcm", ""), "shielded_mint rcm")
-        elif t == "register":
+            return True
+        if t == "shielded_nullifier":
+            d.nullifiers.append(_hex32(_attrs(ev).get("nullifier", ""), "shielded_nullifier"))
+            return True
+        if t == "shielded_root":
+            a = _attrs(ev)
+            d.note_root = Root(
+                _hex32(a.get("root", ""), "shielded_root"),
+                _int(a.get("tree_size"), "shielded_root tree_size"),
+            )
+            if "height" in a and _int(a["height"], "shielded_root height") != self.height:
+                raise EventError("shielded_root height is not the block's")
+            return True
+        return False
+
+    def _on_identity_event(self, t: str, ev: dict) -> bool:
+        d = self.delta
+        if t == "register":
             a = _attrs(ev)
             if "referral_position" in a:
-                d.referrals.append(Referral(_int(a["referral_position"], "register referral_position"),
-                                            _int(a.get("referral"), "register referral")))
-        elif t == "shieldedstaking_unbond_payout":
-            d.payouts.append(_unbond_payout(_attrs(ev)))
-        elif t == "shieldedstaking_debt_row":
-            if unmatched_row is not None:
-                raise EventError(f"shieldedstaking_debt_row {unmatched_row.key.hex()} without its move_slashed")
-            unmatched_row = _debt_row(_attrs(ev))
-            d.debt_rows.append(unmatched_row)
-        elif t == "shieldedstaking_move_slashed":
+                d.referrals.append(
+                    Referral(
+                        _int(a["referral_position"], "register referral_position"),
+                        _int(a.get("referral"), "register referral"),
+                    )
+                )
+            return True
+        if t == "identity_leaf":
+            a = _attrs(ev)
+            d.identity.append(
+                IdentityWrite(
+                    _int(a.get("index"), "identity_leaf index"),
+                    _hex32(a.get("leaf", ""), "identity_leaf leaf"),
+                )
+            )
+            return True
+        if t == "identity_root":
+            a = _attrs(ev)
+            d.identity_root = Root(
+                _hex32(a.get("root", ""), "identity_root"),
+                _int(a.get("tree_size"), "identity_root tree_size"),
+            )
+            if "height" in a and _int(a["height"], "identity_root height") != self.height:
+                raise EventError("identity_root height is not the block's")
+            return True
+        if t == "handle_moved":
+            a = _attrs(ev)
+            _check_move(a, t, "owner", "previous_owner")
+            if a.get("nullifier") != a.get("owner"):
+                raise EventError("handle_moved: nullifier is not owner")
+            d.handles_changed = True
+            return True
+        if is_handle_event(t):
+            d.handles_changed = True
+            return True
+        if t == "move_caretaker":
+            a = _attrs(ev)
+            _check_move(a, t, "nullifier", "previous_nullifier")
+            _int(a.get("expires_at"), "move_caretaker expires_at")
+            return True
+        return False
+
+    def _on_allocation_event(self, t: str, ev: dict) -> bool:
+        if t == "split_lapsed":
+            self.delta.split_lapses.append(_split_lapse(_attrs(ev), self.time))
+            return True
+        if t in LEASE_ALERTS:
+            self.delta.lease_alerts.append((t, _attrs(ev)))
+            return True
+        return False
+
+    def _on_debt_event(self, t: str, ev: dict) -> bool:
+        if t == "shieldedstaking_debt_row":
+            if self.unmatched_row is not None:
+                raise EventError(
+                    f"shieldedstaking_debt_row {self.unmatched_row.key.hex()} without its move_slashed"
+                )
+            self.unmatched_row = _debt_row(_attrs(ev))
+            self.delta.debt_rows.append(self.unmatched_row)
+            return True
+        if t == "shieldedstaking_move_slashed":
             a = _attrs(ev)
             w = "shieldedstaking_move_slashed"
             key = _hex32(a.get("move_key", ""), f"{w} move_key")
             retained = _int(a.get("retained"), f"{w} retained")
-            if unmatched_row is None or (unmatched_row.key, unmatched_row.retained) != (key, retained):
+            if self.unmatched_row is None or (self.unmatched_row.key, self.unmatched_row.retained) != (key, retained):
                 raise EventError(f"{w} {key.hex()} (retained {retained}) does not follow its debt row")
-            unmatched_row = None
-            slashed.append((a.get("src_validator", ""), a.get("dst_validator", ""), _int(a.get("debt"), f"{w} debt")))
-        elif t == "shieldedstaking_slash_debt":
-            _check_slash_debt(_attrs(ev), slashed)
-            slashed = []
-        elif t == "shieldedstaking_redelegate":
+            self.unmatched_row = None
+            self.slashed.append((a.get("src_validator", ""), a.get("dst_validator", ""), _int(a.get("debt"), f"{w} debt")))
+            return True
+        if t == "shieldedstaking_slash_debt":
+            _check_slash_debt(_attrs(ev), self.slashed)
+            self.slashed = []
+            return True
+        if t == "shieldedstaking_redelegate":
             a = _attrs(ev)
             w = "shieldedstaking_redelegate"
             if "minted" in a:
                 raise EventError(f"{w}: `minted` (a chain-minted derth/<dst> note): a chain before dff3a9b")
             _int(a.get("credited"), f"{w} credited")
             _int(a.get("move_time"), f"{w} move_time")
-            move_keys.append(_hex32(a.get("move_key", ""), f"{w} move_key"))
-            _check_msg_vintage(a, w, time)
-            _check_msg_vintage(a, w, time, credit=True, key="dst_vintage")
-        elif t == "shieldedstaking_delegate":
-            _check_msg_vintage(_attrs(ev), t, time, credit=True)
-        elif t == "shieldedstaking_undelegate":
-            _check_msg_vintage(_attrs(ev), t, time)
-        elif t == "shieldedstaking_groundworks_vote":
-            _check_gw_vote(_attrs(ev), month)
-        elif t == "shieldedstaking_check_in":
-            d.check_ins.append(_check_in(_attrs(ev), time))
-        elif t == "shieldedstaking_vintage_retired":
-            d.vintage_retired.append(_vintage_retired(_attrs(ev), month))
-        elif t == "shieldedstaking_retired_withdrawal":
-            d.retired_withdrawals.append(_retired_withdrawal(_attrs(ev), month))
-        elif t == "shielded_nullifier":
-            d.nullifiers.append(_hex32(_attrs(ev).get("nullifier", ""), "shielded_nullifier"))
-        elif t == "shielded_root":
-            a = _attrs(ev)
-            d.note_root = Root(_hex32(a.get("root", ""), "shielded_root"), _int(a.get("tree_size"), "shielded_root tree_size"))
-            if "height" in a and _int(a["height"], "shielded_root height") != height:
-                raise EventError("shielded_root height is not the block's")
-        elif t == "identity_leaf":
-            a = _attrs(ev)
-            d.identity.append(IdentityWrite(_int(a.get("index"), "identity_leaf index"), _hex32(a.get("leaf", ""), "identity_leaf leaf")))
-        elif t == "identity_root":
-            a = _attrs(ev)
-            d.identity_root = Root(_hex32(a.get("root", ""), "identity_root"), _int(a.get("tree_size"), "identity_root tree_size"))
-            if "height" in a and _int(a["height"], "identity_root height") != height:
-                raise EventError("identity_root height is not the block's")
-        elif t == "handle_moved":
-            a = _attrs(ev)
-            _check_move(a, t, "owner", "previous_owner")
-            if a.get("nullifier") != a.get("owner"):
-                raise EventError("handle_moved: nullifier is not owner")
-            d.handles_changed = True
-        elif is_handle_event(t):
-            d.handles_changed = True
-        elif t == "move_caretaker":
-            a = _attrs(ev)
-            _check_move(a, t, "nullifier", "previous_nullifier")
-            _int(a.get("expires_at"), "move_caretaker expires_at")
-        elif t == "split_lapsed":
-            d.split_lapses.append(_split_lapse(_attrs(ev), time))
-        elif t in LEASE_ALERTS:
-            d.lease_alerts.append((t, _attrs(ev)))
-        elif t == "shieldedstaking_stake_note":
+            self.move_keys.append(_hex32(a.get("move_key", ""), f"{w} move_key"))
+            _check_msg_vintage(a, w, self.time)
+            _check_msg_vintage(a, w, self.time, credit=True, key="dst_vintage")
+            return True
+        return False
+
+    def _on_vintage_event(self, t: str, ev: dict) -> bool:
+        if t == "shieldedstaking_delegate":
+            _check_msg_vintage(_attrs(ev), t, self.time, credit=True)
+            return True
+        if t == "shieldedstaking_undelegate":
+            _check_msg_vintage(_attrs(ev), t, self.time)
+            return True
+        if t == "shieldedstaking_groundworks_vote":
+            _check_gw_vote(_attrs(ev), self.month)
+            return True
+        if t == "shieldedstaking_check_in":
+            self.delta.check_ins.append(_check_in(_attrs(ev), self.time))
+            return True
+        if t == "shieldedstaking_vintage_retired":
+            self.delta.vintage_retired.append(_vintage_retired(_attrs(ev), self.month))
+            return True
+        if t == "shieldedstaking_retired_withdrawal":
+            self.delta.retired_withdrawals.append(_retired_withdrawal(_attrs(ev), self.month))
+            return True
+        return False
+
+    def _on_stake_event(self, t: str, ev: dict) -> bool:
+        d = self.delta
+        if t == "shieldedstaking_unbond_payout":
+            d.payouts.append(_unbond_payout(_attrs(ev)))
+            return True
+        if t == "shieldedstaking_stake_note":
             d.stake_notes.append(_stake_note(_attrs(ev)))
-        elif t == "shieldedstaking_stake_nullifier":
+            return True
+        if t == "shieldedstaking_stake_nullifier":
             a = _attrs(ev)
             if "index" not in a:
-                raise EventError("shieldedstaking_stake_nullifier: no index (a chain before the stake nullifier tree)")
-            d.stake_nullifiers.append(StakeNullifier(
-                _hex32(a.get("nullifier", ""), "shieldedstaking_stake_nullifier"),
-                _int(a["index"], "shieldedstaking_stake_nullifier index")))
-        elif t == "shieldedstaking_snapshot":
+                raise EventError(
+                    "shieldedstaking_stake_nullifier: no index (a chain before the stake nullifier tree)"
+                )
+            d.stake_nullifiers.append(
+                StakeNullifier(
+                    _hex32(a.get("nullifier", ""), "shieldedstaking_stake_nullifier"),
+                    _int(a["index"], "shieldedstaking_stake_nullifier index"),
+                )
+            )
+            return True
+        if t == "shieldedstaking_snapshot":
             a = _attrs(ev)
             root = a.get("root", "")
-            d.snapshots.append(Snapshot(
-                proposal_id=_int(a.get("proposal_id"), "shieldedstaking_snapshot proposal_id"),
-                # A snapshot taken before any stake note has an empty root.
-                root=_hex32(root, "shieldedstaking_snapshot root") if root else b"",
-                tree_size=_int(a.get("tree_size"), "shieldedstaking_snapshot tree_size"),
-                nf_root=_hex32(a.get("nf_root", ""), "shieldedstaking_snapshot nf_root"),
-                nf_size=_int(a.get("nf_size"), "shieldedstaking_snapshot nf_size"),
-            ))
-        elif t == "shieldedstaking_stake_root":
+            d.snapshots.append(
+                Snapshot(
+                    proposal_id=_int(a.get("proposal_id"), "shieldedstaking_snapshot proposal_id"),
+                    # A snapshot taken before any stake note has an empty root.
+                    root=_hex32(root, "shieldedstaking_snapshot root") if root else b"",
+                    tree_size=_int(a.get("tree_size"), "shieldedstaking_snapshot tree_size"),
+                    nf_root=_hex32(a.get("nf_root", ""), "shieldedstaking_snapshot nf_root"),
+                    nf_size=_int(a.get("nf_size"), "shieldedstaking_snapshot nf_size"),
+                )
+            )
+            return True
+        if t == "shieldedstaking_stake_root":
             a = _attrs(ev)
-            d.stake_root = Root(_hex32(a.get("root", ""), "shieldedstaking_stake_root"),
-                                _int(a.get("tree_size"), "shieldedstaking_stake_root tree_size"))
-        elif t == "shieldedstaking_epoch_validator":
+            d.stake_root = Root(
+                _hex32(a.get("root", ""), "shieldedstaking_stake_root"),
+                _int(a.get("tree_size"), "shieldedstaking_stake_root tree_size"),
+            )
+            return True
+        if t == "shieldedstaking_epoch_validator":
             a = _attrs(ev)
-            pending_rates.append(Rate(
-                validator=a.get("validator", ""), rate=a.get("rate", ""), supply=a.get("supply", ""),
-                rewards=a.get("rewards", ""), delegated=a.get("delegated", ""), undelegated=a.get("undelegated", ""),
-            ))
-        elif t == "shieldedstaking_epoch":
-            # Emitted after the epoch's validator events, naming the epoch
-            # that just ended. An epoch end that failed before this event
-            # leaves its validator rows without an epoch (they are still the
-            # rates the validators now have) and is retried next block.
-            #
-            # The sweep over validator books is EpochValidatorLimit (200) a
-            # block: past 200 validators the epoch's later books are
-            # processed in the following blocks, whose validator events have
-            # no epoch event after them. Those rows come out epoch-less here
-            # and the store labels them with the epoch the sweep belongs to
-            # (the last one ended, Store.apply).
+            self.pending_rates.append(
+                Rate(
+                    validator=a.get("validator", ""),
+                    rate=a.get("rate", ""),
+                    supply=a.get("supply", ""),
+                    rewards=a.get("rewards", ""),
+                    delegated=a.get("delegated", ""),
+                    undelegated=a.get("undelegated", ""),
+                )
+            )
+            return True
+        if t == "shieldedstaking_epoch":
+            # Emitted after the epoch's validator events, naming the epoch that
+            # just ended. Past EpochValidatorLimit (200) validators, later
+            # blocks carry epoch-less validator events that Store.apply labels.
             epoch = _int(_attrs(ev).get("epoch"), "shieldedstaking_epoch epoch")
-            # This epoch end's bookings (retireDue, before the epoch event)
-            # are of the epoch that ended.
             for r in d.vintage_retired:
                 if r.epoch != epoch:
-                    raise EventError(f"shieldedstaking_vintage_retired {r.validator}/{r.vintage}: epoch {r.epoch}, "
-                                     f"the block ended epoch {epoch}")
-            for r in pending_rates:
+                    raise EventError(
+                        f"shieldedstaking_vintage_retired {r.validator}/{r.vintage}: epoch {r.epoch}, "
+                        f"the block ended epoch {epoch}"
+                    )
+            for r in self.pending_rates:
                 r.epoch = epoch
-            d.rates.extend(pending_rates)
-            pending_rates = []
+            d.rates.extend(self.pending_rates)
+            self.pending_rates = []
             d.epoch_ended = epoch
-    d.rates.extend(pending_rates)
-    if unmatched_row is not None:
-        raise EventError(f"shieldedstaking_debt_row {unmatched_row.key.hex()} without its move_slashed")
-    if slashed:
-        raise EventError("shieldedstaking_move_slashed without its slash_debt")
-    # A move's key is its credit nullifier, spent in the same msg.
-    spent = {n.nf for n in d.stake_nullifiers}
-    for k in move_keys:
-        if k not in spent:
-            raise EventError(f"shieldedstaking_redelegate move_key {k.hex()} is not a stake nullifier of this block")
-    for r in d.referrals:
-        n = notes_by_pos.get(r.position)
-        if n is None or n.owner_pk is None:
-            raise EventError(f"register names referral_position {r.position}, not an open note of this block")
-        if n.amount is None or _amount_value(n.amount) != r.amount:
-            raise EventError(f"register referral {r.amount} differs from the note at {r.position} ({n.amount})")
-    paid: set[int] = set()
-    for p in d.payouts:
-        _check_payout(p, notes_by_pos, mint_module, paid)
-    return d
+            return True
+        return False
+
+    def finalize(self) -> BlockDelta:
+        d = self.delta
+        d.rates.extend(self.pending_rates)
+        if self.unmatched_row is not None:
+            raise EventError(
+                f"shieldedstaking_debt_row {self.unmatched_row.key.hex()} without its move_slashed"
+            )
+        if self.slashed:
+            raise EventError("shieldedstaking_move_slashed without its slash_debt")
+        # A move's key is its credit nullifier, spent in the same msg.
+        spent = {n.nf for n in d.stake_nullifiers}
+        for k in self.move_keys:
+            if k not in spent:
+                raise EventError(
+                    f"shieldedstaking_redelegate move_key {k.hex()} is not a stake nullifier of this block"
+                )
+        for r in d.referrals:
+            n = self.notes_by_pos.get(r.position)
+            if n is None or n.owner_pk is None:
+                raise EventError(f"register names referral_position {r.position}, not an open note of this block")
+            if n.amount is None or _amount_value(n.amount) != r.amount:
+                raise EventError(f"register referral {r.amount} differs from the note at {r.position} ({n.amount})")
+        paid: set[int] = set()
+        for p in d.payouts:
+            _check_payout(p, self.notes_by_pos, self.mint_module, paid)
+        return d
+
+
+def parse_block(height: int, time: int, block_hash: str, results: dict) -> BlockDelta:
+    if int(results.get("height", height)) != height:
+        raise EventError(f"block_results for height {results.get('height')}, asked {height}")
+    acc = _BlockAccumulator(height, time, block_hash)
+    for ev in ordered_events(results):
+        acc.consume(ev)
+    return acc.finalize()
 
 
 def _check_slash_debt(a: dict[str, str], moves: list[tuple[str, str, int]]) -> None:

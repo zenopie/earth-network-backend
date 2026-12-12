@@ -22,22 +22,15 @@ import os
 import re
 import sys
 
+_BIN = os.path.dirname(os.path.abspath(__file__))
+if _BIN not in sys.path:
+    sys.path.insert(0, _BIN)
+
+from _akash import load_env  # noqa: E402
+
 repo, out, digest = sys.argv[1], sys.argv[2], sys.argv[3]
 
-env = {}
-for line in open(os.path.join(repo, ".env")):
-    line = line.strip()
-    if not line or line.startswith("#") or "=" not in line:
-        continue
-    k, v = line.split("=", 1)
-    v = v.strip()
-    # Strip surrounding quotes the way `source .env` would. A quoted mnemonic
-    # is the safe way to write one — unquoted, its words are parsed as commands
-    # by anything that sources the file — but the quotes must not survive into
-    # the value or BIP-39 rejects it.
-    if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
-        v = v[1:-1]
-    env[k.strip()] = v
+env = load_env(repo)
 
 s = open(os.path.join(repo, "deploy/akash/deploy.yaml")).read()
 
