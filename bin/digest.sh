@@ -10,7 +10,7 @@
 # No credentials. The package is public, which it has to be anyway or the Akash
 # provider could not pull it.
 #
-#   bin/digest.sh v1.1.47
+#   bin/digest.sh <tag>
 set -euo pipefail
 
 TAG="${1:?usage: digest.sh <tag>}"

@@ -1,23 +1,20 @@
 """Groundworks leases as the indexer sees them: the operator split lapse
-events and the lease alerts. Groundworks votes themselves (chain v1.2.0,
-by stake note) are not indexed: wallets read the chain's whole list.
+events and the lease alerts. Groundworks votes themselves (by stake note)
+are not indexed: wallets read the chain's whole list.
 
-TestRecordGroundworksLease (bin/chainrec's own scenario, recorded from chain
-v1.3.0): a stake note's vote has no lease (no split_expires_at, v1.3.0) and
-stands past one; the operator's MsgSetAllocations vote lapsing
-(x/allocation split_lapsed) is checked. shieldedstaking_position events
-(before v1.2.0) are history the indexer passes over. Refusals are
-synthetic, in the chain's event shape.
+TestRecordGroundworksLease (bin/chainrec's own scenario): a stake note's
+vote has no lease (no split_expires_at) and stands past one; the operator's
+MsgSetAllocations vote lapsing (x/allocation split_lapsed) is checked.
+Refusals are synthetic, in the chain's event shape.
 """
 import asyncio
-import sqlite3
 
 import pytest
 
 from services.privacy import events
 from services.privacy.indexer import Indexer
 from services.privacy.rpc import parse_time
-from services.privacy.store import Store, connect
+from services.privacy.store import Store
 from tests.privacy_fixtures import FakeRPC, load
 
 LEASE = "TestRecordGroundworksLease"
@@ -44,7 +41,7 @@ def test_the_lease_scenario_indexes_and_the_operator_vote_lapses(tmp_path):
     h, s = lapses[0]
     assert s.stream == "STREAM_ID_GROUNDWORKS" and s.voter.startswith("earth1")
     assert 0 < s.expires_at <= parse_time(by_h[h]["time"])
-    # The stake vote is unleased and never lapses (v1.3.0): cast, re-cast
+    # The stake vote is unleased and never lapses: cast, re-cast
     # (the first cancelled by its note's spend), and still standing at the end.
     votes = [{a["key"]: a["value"] for a in e["attributes"]}
              for b in sc["blocks"] for tx in b["block_results"].get("txs_results") or []
@@ -53,7 +50,7 @@ def test_the_lease_scenario_indexes_and_the_operator_vote_lapses(tmp_path):
               for b in sc["blocks"] for e in b["block_results"].get("finalize_block_events") or []
               if e["type"] == "shieldedstaking_groundworks_vote"]
     assert sorted(v["action"] for v in votes) == ["cancelled", "cast", "cast"]
-    # No lease attribute since v1.3.0's fix pass 1.
+    # Stake votes carry a vintage and no lease attribute.
     assert all("split_expires_at" not in v and v["vintage"] for v in votes)
 
 
@@ -63,13 +60,6 @@ def _ev(type_, **attrs):
 
 def _parse(evs, time=1000):
     return events.parse_block(5, time, "H", {"height": "5", "txs_results": [{"code": 0, "events": evs}]})
-
-
-def test_retired_position_events_are_passed_over():
-    # Before v1.2.0: a position's events, malformed or not, change nothing.
-    d = _parse([_ev("shieldedstaking_position", action="lock", position_id=0, validator=VAL, split_expires_at=2000),
-                _ev("shieldedstaking_position", action="vote")])
-    assert d.split_lapses == [] and d.lease_alerts == []
 
 
 @pytest.mark.parametrize("ev, match", [
@@ -118,14 +108,3 @@ def test_lease_alerts_are_kept_for_the_log_and_never_halt(caplog):
     assert "<addr>" in caplog.records[0].getMessage()
     assert all(OPER not in r.getMessage() and VAL not in r.getMessage() and "key=" not in r.getMessage()
                for r in caplog.records)
-
-
-def test_an_index_with_the_retired_positions_table_still_opens(tmp_path):
-    path = str(tmp_path / "old.db")
-    Store(path).apply(events.BlockDelta(height=1, time=1, hash="H1"))
-    raw = sqlite3.connect(path)
-    raw.execute("CREATE TABLE positions (id INTEGER PRIMARY KEY, validator TEXT NOT NULL, split_expires_at INTEGER NOT NULL,"
-                " height INTEGER NOT NULL, updated_height INTEGER NOT NULL, closed_height INTEGER)")
-    raw.commit()
-    raw.close()
-    connect(path).close()

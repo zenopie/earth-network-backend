@@ -60,8 +60,8 @@ def idc(id_secret: int) -> int:
     return H(TAG_ID, id_secret)
 
 
-def owner_pk(nk: int) -> int:
-    return H(TAG_OWNER, nk)
+def owner_pk(ak_x: int, ak_y: int, nk: int) -> int:
+    return H(TAG_OWNER, ak_x, ak_y, nk)
 
 
 def pc(owner: int, rho: int, rcm: int) -> int:

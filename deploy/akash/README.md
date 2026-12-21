@@ -12,7 +12,7 @@ updates one in place, and both submit the SDL `bin/build-sdl.py` builds:
 deploying the last release gets you a different program. `bin/digest.sh <tag>`
 resolves a tag to the digest to pin.
 
-    git tag v1.1.46 && git push origin v1.1.46
+    git tag <tag> && git push origin <tag>
 
 Then pin the digest CI publishes rather than the tag.
 
@@ -117,13 +117,13 @@ a new lease needs no change on the apps' side.
 ## The host needs ADX
 
 `earthd gas-check` links Barretenberg's prebuilt verifier, which uses ADX
-(Broadwell 2014 and later, every AMD Zen). On a host without it — the Haswell
-Xeon this ran on until 2026-09-30 — earthd dies with `Illegal instruction`
-before printing anything, and every proof-backed grant answers 503. Akash cannot
-filter bids by CPU feature, so `bin/create.py <tag> --provider <addr>` names the
-provider; the chain's own provider (akash15tl6v6gd0nte0syyxnv57zmmspgju4c3xfmdhk,
-AMD EPYC) is known good. Check a new host with
-`earthd gas-check registration < msg.json` in the container before closing the old lease.
+(Broadwell 2014 and later, every AMD Zen). On a host without it, `earthd` dies
+with `Illegal instruction` before printing anything, and every proof-backed
+grant answers 503. Akash cannot filter bids by CPU feature, so
+`bin/create.py <tag> --provider <addr>` names a known ADX provider (see the
+deploy repo's `RELAUNCH.md`, section 3). Check a new host with
+`earthd gas-check registration < msg.json` in the container before closing the
+old lease.
 
 Sharing a provider with the chain is fine: `EARTH_NODE_URL` and
 `EARTH_RPC_URL` are Cloudflare tunnel hostnames, never a provider hostname

@@ -38,7 +38,8 @@ def test_empty_root_and_assets():
 
 
 def test_commitments_and_leaves():
-    pc = privacy.pc(privacy.owner_pk(42), 7, 9)
+    ak_x, ak_y = int(VEC["g_spend_x"], 16), int(VEC["g_spend_y"], 16)
+    pc = privacy.pc(privacy.owner_pk(ak_x, ak_y, 42), 7, 9)
     assert hx(pc) == VEC["pc"]
     assert hx(privacy.cm(privacy.asset_id("uerth"), 100000, pc)) == VEC["cm_uerth_100000"]
     leaf = privacy.identity_leaf(privacy.idc(11), 12, privacy.country_field("DE"), 1700000000, 0)
@@ -99,7 +100,8 @@ def test_stake_tags_match_the_circuits():
 
 
 def test_stake_commitments_and_tree():
-    spc = privacy.stake_pc(privacy.owner_pk(42), 7, 9)
+    ak_x, ak_y = int(VEC["g_spend_x"], 16), int(VEC["g_spend_y"], 16)
+    spc = privacy.stake_pc(privacy.owner_pk(ak_x, ak_y, 42), 7, 9)
     assert hx(spc) == VEC["stake_pc"]
     d = VEC["stake_cm_derth"]
     assert hx(privacy.stake_cm(privacy.asset_id(d["denom"]), int(d["amount"]), spc)) == d["cm"]
@@ -132,7 +134,7 @@ def test_registration_binding_matches_go():
     assert privacy.registration_binding(cid, idc_, a, ca[:-1] + b"\x00", e, ce, 0) != int(v["none"], 16)
     assert privacy.registration_binding(cid, idc_, a, ca, e, ce[:-1] + b"\x00", 0) != int(v["none"], 16)
     # And the chain id (audit round 6, B6-4).
-    assert hx(privacy.registration_binding("earth-2", idc_, a, ca, e, ce, 0)) == v["other_chain"] != v["none"]
+    assert hx(privacy.registration_binding("other-chain", idc_, a, ca, e, ce, 0)) == v["other_chain"] != v["none"]
 
 
 def test_referral_opening_matches_go():
@@ -145,10 +147,10 @@ def test_referral_opening_matches_go():
 
 
 def test_registration_binding_pinned_to_chain_test():
-    # chain zk/privacy TestRegistrationBindingPinned (f4a217c, chain id bound).
-    want = "148b3513a501b6ff9c02314f355cb83fb544e22b2a9df79552fe49c944424159"
+    # RegistrationBinding golden vector for earth-3 (chain id bound).
+    want = "2c5cf3e6aaa5c58d30f05bee62bbbea71d9c42ba5a40a47c0ba3a452814c9710"
     assert VEC["registration_binding"]["pinned"] == want
-    assert hx(privacy.registration_binding("earth-1", 1, 2, b"anml", 3, b"erth", 0)) == want
+    assert hx(privacy.registration_binding("earth-3", 1, 2, b"anml", 3, b"erth", 0)) == want
 
 
 def test_stake_nullifier_tree_matches_go():

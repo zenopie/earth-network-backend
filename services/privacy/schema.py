@@ -17,14 +17,16 @@ CREATE TABLE IF NOT EXISTS blocks (
     time   INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS notes (
-    position   INTEGER PRIMARY KEY,
-    cm         BLOB NOT NULL,
-    ciphertext BLOB NOT NULL,       -- empty for an open note
-    height     INTEGER NOT NULL,
-    amount     TEXT,
-    owner_pk   BLOB,                -- an open note's public opening (the
-    rho        BLOB,                -- referral note): all three or none
-    rcm        BLOB
+    position       INTEGER PRIMARY KEY,
+    cm             BLOB NOT NULL,
+    ciphertext     BLOB NOT NULL,       -- empty for an open note
+    height         INTEGER NOT NULL,
+    amount         TEXT,
+    owner_pk       BLOB,                -- an open note's public opening (the
+    rho            BLOB,                -- referral note): all three or none
+    rcm            BLOB,
+    cv             BLOB,                -- bundle output value commitment (64B)
+    out_ciphertext BLOB                 -- bundle output outgoing ciphertext (80B)
 );
 CREATE INDEX IF NOT EXISTS notes_by_height ON notes (height);
 CREATE TABLE IF NOT EXISTS nullifiers (

@@ -215,11 +215,11 @@ CT201 = base64.b64encode(bytes(range(201))).decode()
 
 @pytest.mark.parametrize("attrs,match", [
     ({"position_id": "0", "commitment": "11" * 32}, "no ciphertext"),
-    # A chain-minted note (before dff3a9b), with or without the ciphertext.
+    # Unexpected chain-minted stake note attributes, with or without the ciphertext.
     ({"position_id": "0", "commitment": "11" * 32, "ciphertext": CT201, "denom": "d", "amount": "1", "spc": "22" * 32},
-     "before dff3a9b"),
-    ({"position_id": "0", "commitment": "11" * 32, "denom": "d", "amount": "1", "spc": "22" * 32}, "before dff3a9b"),
-    ({"position_id": "0", "commitment": "11" * 32, "ciphertext": CT201, "spc": "22" * 32}, "before dff3a9b"),
+     "unexpected chain-minted"),
+    ({"position_id": "0", "commitment": "11" * 32, "denom": "d", "amount": "1", "spc": "22" * 32}, "unexpected chain-minted"),
+    ({"position_id": "0", "commitment": "11" * 32, "ciphertext": CT201, "spc": "22" * 32}, "unexpected chain-minted"),
     # Not a wallet stake ciphertext: empty, the old 153 / 177 bytes, one more.
     ({"position_id": "0", "commitment": "11" * 32, "ciphertext": ""}, "0 bytes, want 201"),
     ({"position_id": "0", "commitment": "11" * 32, "ciphertext": base64.b64encode(bytes(153)).decode()}, "want 201"),

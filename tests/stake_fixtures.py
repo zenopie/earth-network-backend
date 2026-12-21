@@ -12,7 +12,7 @@ snapshots (shieldedstaking_snapshot) and stake votes.
 TestRecordRedelegateSlashDebt (bin/chainrec's own scenario) adds private
 redelegations (two stake notes and two nullifiers a msg, labelled credits)
 and the slash debt tree's rows. TestRecordStakeVintages (bin/chainrec) and
-the chain's TestCheckInProof add stake vintages (chain v1.3.0): check-ins
+the chain's TestCheckInProof add stake vintages: check-ins
 (two-lane proofs, an unlabelled credit), a restake naming its month, a
 vintage's retirement and a retired note's withdrawal.
 """

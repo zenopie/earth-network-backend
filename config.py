@@ -21,7 +21,7 @@ MAX_BODY_BYTES = int(os.getenv("MAX_BODY_BYTES", str(64 * 1024)))
 EARTH_NODE_URL = os.getenv("EARTH_NODE_URL", "rest+http://localhost:1317")
 # The chain id: this repo's one copy, not a setting (bin/build-sdl.py refuses
 # an SDL that sets it). It is bound into every registration proof.
-EARTH_CHAIN_ID = "earth-2"
+EARTH_CHAIN_ID = "earth-3"
 EARTH_PREFIX = os.getenv("EARTH_PREFIX", "earth")
 EARTH_DENOM = os.getenv("EARTH_DENOM", "uerth")
 EARTH_GAS_PRICE = float(os.getenv("EARTH_GAS_PRICE", "0.025"))

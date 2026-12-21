@@ -16,10 +16,6 @@ One FastAPI service with two jobs:
 
 Either runs without the other (`GAS_ENABLED`, `INDEXER_ENABLED`).
 
-How the design got here (audit rounds, findings, accepted risks) is in
-[AUDIT_HISTORY.md](AUDIT_HISTORY.md). Finding ids such as `audit-5 M3` in
-code comments refer to it.
-
 ## Layout
 
     main.py                 the app: middleware, routers, background tasks, GET /health
@@ -108,7 +104,7 @@ deploy tools read: `DSEQ`, `AKASH_API_KEY`, `TUNNEL_TOKEN`.
     GET  /gas/pow                          the proof of work /gas/register needs now
     GET  /health                           hot wallet balance and grants remaining
     GET  /circuits/<variant>.<sha256>.json.gz  a passport register circuit outside the wallets' bundle
-    GET  /circuits/<variant>.json.gz       the same, by its plain name (wallets up to mobile 355f4b2)
+    GET  /circuits/<variant>.json.gz       the same, by its plain name
     GET  /privacy/status                   which chain the index holds, and its stream base
     GET  /privacy/<chain_id>/<genesis>/... the streams (below)
 
@@ -212,7 +208,7 @@ Answers are `{"status", "message", "tx_hash"?}`:
 - **Sends are serialised.** One lock over the hot key's account sequence;
   one replica.
 
-Accepted risks (reasons in AUDIT_HISTORY.md): a MsgRegister copied from the
+Accepted risks: a MsgRegister copied from the
 mempool before its registrant asked for gas can claim that passport's grant
 to another pc; whether the DSC is a trusted signer is gas-check's to decide,
 not this service's.
@@ -404,7 +400,7 @@ first block. A relaunch keeps the chain id, and full pages are cached
     GET /privacy/status        (also {base}/status)
 
     {"chain_id", "genesis", "genesis_hash", "base", "synced_height", "synced_time",
-     "start_height", "notes", "note_format": 2, "identity_leaves", "nullifiers",
+     "start_height", "notes", "note_format": 3, "identity_leaves", "nullifiers",
      "stake_notes", "stake_nullifiers", "stake_nf_tree_size", "stake_note_format": 2,
      "debt_tree_size", "handles", "handles_height", "handles_stale", "halted"}
 
@@ -412,35 +408,40 @@ first block. A relaunch keeps the chain id, and full pages are cached
 and `debt_tree_size` count the sentinel (0 when empty). `halted` is null or
 the reason the indexer stopped.
 
-### Notes (format 2)
+### Notes (format 3)
 
     GET {base}/notes?from_pos=&limit=
 
-    {"format": 2,
-     "fields": ["position", "height", "cm", "ciphertext", "amount", "owner_pk", "rho", "rcm"],
+    {"format": 3,
+     "fields": ["position", "height", "cm", "ciphertext", "amount", "owner_pk", "rho", "rcm", "cv", "out_ciphertext"],
      "synced_height", "from_pos", "next_pos", "complete",
-     "notes": [[position, height, cm, ciphertext, amount, owner_pk, rho, rcm], ...]}
+     "notes": [[position, height, cm, ciphertext, amount, owner_pk, rho, rcm, cv, out_ciphertext], ...]}
 
 | column | value |
 |---|---|
 | `position` | leaf position in the note tree |
 | `height` | block that appended it |
-| `cm` | note commitment, hex |
+| `cm` | note commitment, 32 bytes hex |
 | `ciphertext` | base64; `null` exactly for an open note |
 | `amount` | `"<n><denom>"` when the value is public (shield, chain mint, open note), else `null` |
-| `owner_pk`, `rho`, `rcm` | an open note's public opening, hex; all three `null` on every other row |
+| `owner_pk`, `rho`, `rcm` | an open note's public opening, 32 bytes hex each; all three `null` on every other row |
+| `cv` | bundle action output value commitment, 64 bytes hex (`null` on non-bundle rows) |
+| `out_ciphertext` | bundle action outgoing viewing ciphertext, 80 bytes base64 for OVK/FVK recovery (`null` on non-bundle rows) |
 
 Three kinds of row:
 
-1. **Bundle output** (`amount` null, `ciphertext` set): trial-decrypt.
+1. **Bundle output** (`amount` null, `ciphertext`, `cv`, and `out_ciphertext`
+   set): trial-decrypt incoming notes with IVK or recover outgoing notes with
+   OVK/FVK from `cv` and `out_ciphertext`.
 2. **Shielded or chain-minted note** (`amount` and a 177-byte `ciphertext`
-   set): decrypt with `DecryptBlindNote` (no asset or value inside),
-   recompute `pc` and check `cm = H(TAG_CM, AssetID(denom), amount, pc)`
-   with the row's amount. Undelegation payouts are such rows (`"<n>uerth"`,
-   the undelegate msg's ciphertext), minted in a later block's EndBlock.
-3. **Open note** (`ciphertext` null, `amount` and the opening set): the
-   referral note the chain mints to a referrer handle's address. A wallet
-   takes rows whose `owner_pk` is its own, computes
+   set; `cv` and `out_ciphertext` null): decrypt with `DecryptBlindNote` (no
+   asset or value inside), recompute `pc` and check
+   `cm = H(TAG_CM, AssetID(denom), amount, pc)` with the row's amount.
+   Undelegation payouts are such rows (`"<n>uerth"`, the undelegate msg's
+   ciphertext), minted in a later block's EndBlock.
+3. **Open note** (`ciphertext`, `cv`, and `out_ciphertext` null; `amount` and
+   the opening set): the referral note the chain mints to a referrer handle's
+   address. A wallet takes rows whose `owner_pk` is its own, computes
    `pc = H(TAG_PC, owner_pk, rho, rcm)` and checks
    `cm = H(TAG_CM, AssetID(denom), amount, pc)`; the note is then its own,
    spendable with its nk. Matching is local over rows it downloads anyway.
@@ -450,7 +451,7 @@ undelegation) is minted as several consecutive kind-2 rows with the same
 ciphertext, each its own position and amount (2^63-1 each, the last the
 remainder). Decrypt once and check every row's `cm` with that row's amount:
 each is a separate note. Read columns by name and refuse a page whose
-`format` is not 2.
+`format` is not 3.
 
 ### Nullifiers
 
@@ -503,7 +504,7 @@ validator's latest without it. An epoch sweeps 200 validators a block; the
 rest come in following blocks and are labelled with the epoch the sweep
 belongs to.
 
-### Stake notes (format 2)
+### Stake notes
 
 x/shieldedstaking's stake note tree (owner-locked derth notes, one per
 validator and stake vintage a wallet stakes with), served like the pool's.
@@ -526,7 +527,7 @@ The chain mints no stake note: every row is a stake proof output (lane A's
 a full exit included. A wallet finds its stake notes by trial decryption
 only. Read columns by name and refuse a page whose `format` is not 2.
 
-**Stake vintages** (chain v1.3.0). A stake note's denom names its vintage,
+**Stake vintages.** A stake note's denom names its vintage,
 the UTC month (`YYYYMM`) its stake was last checked in:
 `derth/<valoper>/<YYYYMM>`, except the chain's base vintage (its genesis month),
 whose denom is the unsuffixed `derth/<valoper>`. One denom per (validator, vintage): the suffixed
@@ -653,14 +654,12 @@ current one. The chain's own `Query/DebtTree`
 
 ### Groundworks votes
 
-Not served here. Since chain v1.2.1 a Groundworks vote rides on a stake note
-(keyed by its Groundworks tag) and wallets read the chain's whole list
+Not served here. A Groundworks vote rides on a stake note (keyed by its
+Groundworks tag) and wallets read the chain's whole list
 (`/earth/shieldedstaking/v1/groundworks_votes`), never a query about one
-tag. Blocks from before v1.2.1 carry `shieldedstaking_position` events of the
-retired positions; the indexer passes over them. Since v1.3.0 a stake vote
-has no lease (its event has no `split_expires_at`): it carries its note's vintage
-and ends with it (the chain deletes it as action `retired`); only an
-operator's split is still leased.
+tag. A stake vote has no lease (its event has no `split_expires_at`): it
+carries its note's vintage and ends with it (the chain deletes it as action
+`retired`); only an operator's split is leased.
 
 ## The indexer
 
@@ -671,15 +670,18 @@ transaction with the height it reaches: it resumes exactly where it stopped,
 and re-applying a block is a no-op. CometBFT blocks are final, so it only
 moves forward. The node must keep block results from the start height on
 (`discard_abci_responses = false`, no pruning below it); the chain's node is a
-full-history node. The chain id is `config.py`'s `EARTH_CHAIN_ID`, a constant.
+full-history node. The chain id is `config.py`'s `EARTH_CHAIN_ID` (`earth-3`),
+a constant.
 
-**Events read.** `shielded_note`, `shielded_nullifier` (every bundle
-action, MsgSend's included), `shielded_root`, `shielded_shield` /
-`shielded_mint` (public amounts; their ciphertext must equal the note's; a
-mint with `owner_pk`/`rho`/`rcm` and no ciphertext is an open note),
-`register` (a paid referral must name an open-note mint of the same block
-with that amount; nothing stored), `identity_leaf` (append, or zero when the
-leaf is all zeros), `identity_root`, `shieldedstaking_epoch_validator`,
+**Events read.** `shielded_note` (with 64-byte hex `cv` and 80-byte base64
+`out_ciphertext` on bundle action outputs), `shielded_nullifier` (every
+bundle action, MsgSend's included), `shielded_root`, `shielded_shield` /
+`shielded_mint` (public amounts; their ciphertext must equal the note's and
+they must not carry `cv`/`out_ciphertext`; a mint with
+`owner_pk`/`rho`/`rcm` and no ciphertext is an open note), `register` (a
+paid referral must name an open-note mint of the same block with that
+amount; nothing stored), `identity_leaf` (append, or zero when the leaf is
+all zeros), `identity_root`, `shieldedstaking_epoch_validator`,
 `shieldedstaking_epoch`, `shieldedstaking_stake_note` (201-byte ciphertext;
 `denom`/`amount`/`spc` refused), `shieldedstaking_stake_nullifier`
 (`nullifier`, `index`), `shieldedstaking_stake_root`,
@@ -687,33 +689,27 @@ leaf is all zeros), `identity_root`, `shieldedstaking_epoch_validator`,
 must be this block's x/shieldedstaking uerth mints, distinct, one ciphertext,
 summing to `amount`; nothing stored), `shieldedstaking_debt_row` (a new key
 at exactly the next leaf, a known key at its own, `retained` never rising),
-`shieldedstaking_move_slashed` (must follow its row), `shieldedstaking_slash_debt`
-(must name its moves' validators and, since v1.3.0, exactly their summed
-debt, with an integer `late_moves`: moves past their label window owe
-nothing and have no row; before, at most the sum),
-`shieldedstaking_redelegate` (`move_key` must be a stake nullifier of the
-block; `minted` refused; nothing stored), the handle events (only as a
-signal to re-read the directory; `handle_moved` must name distinct `owner`
-and `previous_owner`), `move_caretaker` (distinct `nullifier` and
-`previous_nullifier`; nothing stored), `shieldedstaking_position` (`lock`
-takes exactly the next id; `update`, `split_lapsed` and `unlock` name an
-open position at the same validator; a lease end after the block, 0 for a
-lapse, and a lapse at or after the stored lease end), `split_lapsed`
-(an operator's lapse: `expires_at` at or before the block; nothing stored),
-and the stake vintage events of chain v1.3.0, each checked against the
-block's UTC month and none stored. A *credit vintage* is the block's month,
-or the previous one in the month's first hour (the grace):
-`shieldedstaking_check_in` (`to_vintage` a credit vintage, `from_vintage`
-live and before it, `derth` > 0), `shieldedstaking_vintage_retired` (an
-EndBlock event, at an epoch end: a vintage retired by the block's month,
-with supply, its `epoch` the one the block ended if it ended one),
-`shieldedstaking_retired_withdrawal` (a retired vintage, `derth` > 0, no
-value left once no supply is), the `vintage` of `shieldedstaking_delegate`
-(a credit vintage), `_undelegate` and `_redelegate` (live) and
-`_redelegate`'s `dst_vintage` (a credit vintage), and a
-`shieldedstaking_groundworks_vote` with a vintage (`cast`: live; `retired`:
-retired; `split_expires_at` is not read). Events from before v1.3.0 carry no
-vintage and are read as before.
+`shieldedstaking_move_slashed` (must follow its row),
+`shieldedstaking_slash_debt` (must name its moves' validators and exactly
+their summed debt, with an integer `late_moves`: moves past their label
+window owe nothing and have no row), `shieldedstaking_redelegate` (`move_key`
+must be a stake nullifier of the block; `minted` refused; nothing stored),
+the handle events (only as a signal to re-read the directory; `handle_moved`
+must name distinct `owner` and `previous_owner`), `move_caretaker` (distinct
+`nullifier` and `previous_nullifier`; nothing stored), `split_lapsed` (an
+operator's lapse: `expires_at` at or before the block; nothing stored), and
+the stake vintage events, each checked against the block's UTC month and none
+stored. A *credit vintage* is the block's month, or the previous one in the
+month's first hour (the grace): `shieldedstaking_check_in` (`to_vintage` a
+credit vintage, `from_vintage` live and before it, `derth` > 0),
+`shieldedstaking_vintage_retired` (an EndBlock event, at an epoch end: a
+vintage retired by the block's month, with supply, its `epoch` the one the
+block ended if it ended one), `shieldedstaking_retired_withdrawal` (a retired
+vintage, `derth` > 0, no value left once no supply is), the `vintage` of
+`shieldedstaking_delegate` (a credit vintage), `_undelegate` and
+`_redelegate` (live) and `_redelegate`'s `dst_vintage` (a credit vintage),
+and `shieldedstaking_groundworks_vote` (`cast`: live vintage; `retired`:
+retired vintage; `split_expires_at` is not read).
 
 **Not read**, because they change no tree and no rate: dex LP events,
 `shielded_unshield` and the other per-msg pool events,

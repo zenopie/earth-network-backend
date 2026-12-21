@@ -2,8 +2,8 @@
 #
 # Deploy a released tag to the backend's Akash lease, in place.
 #
-#   bin/deploy.sh v1.1.47           update the running deployment
-#   bin/deploy.sh v1.1.47 --print   build the SDL and show it, submit nothing
+#   bin/deploy.sh <tag>           update the running deployment
+#   bin/deploy.sh <tag> --print   build the SDL and show it, submit nothing
 #
 # In place means the volume survives, so the replay database survives with it.
 # That database is the only record of which passports were granted in the last

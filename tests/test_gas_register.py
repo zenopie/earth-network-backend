@@ -99,7 +99,7 @@ def test_replay_is_refused_before_gas_check(client, shields, chain_says):
 
 
 def test_the_grant_is_keyed_on_public_signal_2(client, shields, chain_says):
-    # earth-1 genesis personhood params: nullifier_index 2, address_index 1,
+    # Genesis personhood params: nullifier_index 2, address_index 1,
     # current_date_index 0. config mirrors them.
     assert (config.PASSPORT_NULLIFIER_INDEX, config.PASSPORT_ADDRESS_INDEX, config.PASSPORT_CURRENT_DATE_INDEX) == (2, 1, 0)
     assert client.post("/gas/register", json=reg_body(nf=12345)).status_code == 200

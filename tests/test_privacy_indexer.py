@@ -179,8 +179,8 @@ def test_a_different_chain_id_halts(db):
     sc = load("TestShieldedPoolEndToEnd")
     store = Store(db)
     sync(Indexer(store, FakeRPC(sc, tip=2)))
-    other = dict(sc, chain_id="earth-2")
-    with pytest.raises(Halted, match="earth-2"):
+    other = dict(sc, chain_id="other-chain")
+    with pytest.raises(Halted, match="other-chain"):
         run(Indexer(store, FakeRPC(other)).prepare())
 
 

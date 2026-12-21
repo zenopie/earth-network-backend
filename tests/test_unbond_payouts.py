@@ -93,7 +93,7 @@ def _client(monkeypatch, path: str) -> ChainClient:
 
 def _rows(c: ChainClient) -> list[dict]:
     body = c.get("/privacy/notes", params={"from_pos": 0, "limit": 1000}).json()
-    assert body["format"] == 2
+    assert body["format"] == 3
     return [dict(zip(body["fields"], r)) for r in body["notes"]]
 
 

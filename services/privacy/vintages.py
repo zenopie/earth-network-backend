@@ -1,4 +1,4 @@
-"""Stake vintages (chain v1.3.0; x/shieldedstaking/types/vintage.go, chain
+"""Stake vintages (x/shieldedstaking/types/vintage.go, chain
 ORCHARD_DESIGN.md 8.9), pinned to the chain's Go by zk_vectors.json.
 
 A stake note's asset names its validator and its vintage, the UTC month

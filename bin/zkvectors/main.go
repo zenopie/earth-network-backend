@@ -20,6 +20,7 @@ import (
 	"github.com/earth-network/earth/zk/debt"
 	"github.com/earth-network/earth/zk/indexed"
 	"github.com/earth-network/earth/zk/merkle"
+	"github.com/earth-network/earth/zk/orchard"
 	"github.com/earth-network/earth/zk/poseidon2"
 	"github.com/earth-network/earth/zk/privacy"
 )
@@ -36,7 +37,10 @@ func main() {
 	out["asset_uanml"] = hx(privacy.AssetID("uanml"))
 	long := "derth/earthvaloper1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"
 	out["asset_long"] = map[string]string{"denom": long, "id": hx(privacy.AssetID(long))}
-	pc := privacy.PC(privacy.OwnerPK(u(42)), u(7), u(9))
+	akX, akY := orchard.XY(orchard.GSpend)
+	out["g_spend_x"] = hx(akX)
+	out["g_spend_y"] = hx(akY)
+	pc := privacy.PC(privacy.OwnerPK(akX, akY, u(42)), u(7), u(9))
 	out["pc"] = hx(pc)
 	out["cm_uerth_100000"] = hx(privacy.CM(privacy.AssetID("uerth"), 100000, pc))
 	out["identity_leaf_DE"] = hx(privacy.IdentityLeaf(privacy.IDC(u(11)), u(12), privacy.CountryField("DE"), 1700000000, 0))
@@ -73,7 +77,7 @@ func main() {
 	out["identity_root_zeroed1"] = hx(rz)
 	// stake tree: privacy.StakePC/StakeCM leaves in a zk/merkle tree, as
 	// x/shieldedstaking's stake tree holds them.
-	spc := privacy.StakePC(privacy.OwnerPK(u(42)), u(7), u(9))
+	spc := privacy.StakePC(privacy.OwnerPK(akX, akY, u(42)), u(7), u(9))
 	out["stake_pc"] = hx(spc)
 	// StakeCM carries the slash label (chain dff3a9b): 0 for an unlabelled
 	// note, else StakeLabel(move_key, move_time, exposed).
@@ -169,7 +173,7 @@ func main() {
 		panic("AffiliateField differs from MsgRegister.AffiliateField")
 	}
 	// The binding covers the chain id (audit round 6, B6-4).
-	const chainID = "earth-1"
+	const chainID = "earth-3"
 	out["registration_binding"] = map[string]string{
 		"chain_id": chainID,
 		"idc":      hx(u(11)), "pc_anml": hx(u(12)), "pc_erth": hx(u(13)),
@@ -178,14 +182,14 @@ func main() {
 		"affiliate_handle": "amy-2",
 		"affiliate_field":  hx(aff),
 		"affiliate":        hx(privacy.RegistrationBinding(chainID, u(11), u(12), ctA, u(13), ctE, aff)),
-		"other_chain":      hx(privacy.RegistrationBinding("earth-2", u(11), u(12), ctA, u(13), ctE, fr.Element{})),
-		// TestRegistrationBindingPinned's own inputs and value.
+		"other_chain":      hx(privacy.RegistrationBinding("other-chain", u(11), u(12), ctA, u(13), ctE, fr.Element{})),
+		// RegistrationBinding golden inputs and value for chainID.
 		"pinned": hx(privacy.RegistrationBinding(chainID, u(1), u(2), []byte("anml"), u(3), []byte("erth"), fr.Element{})),
 	}
 
 	// The referral note's opening (the chain mints it; its shielded_mint
 	// event carries owner_pk, rho, rcm): a wallet recomputes pc and cm.
-	refOwner := privacy.OwnerPK(u(77))
+	refOwner := privacy.OwnerPK(akX, akY, u(77))
 	refRho, refRcm := privacy.ReferralOpening(u(88), 5)
 	refPC := privacy.PC(refOwner, refRho, refRcm)
 	out["referral_opening"] = map[string]any{
@@ -221,7 +225,7 @@ func main() {
 	for i := range ek {
 		ek[i] = byte(i + 1)
 	}
-	addr := privacy.ShieldedAddress{OwnerPK: privacy.OwnerPK(u(42)), EKPub: ek}.Encode()
+	addr := privacy.ShieldedAddress{OwnerPK: privacy.OwnerPK(akX, akY, u(42)), EKPub: ek}.Encode()
 	hres := personhoodtypes.QueryHandlesResponse{Handles: []personhoodtypes.HandleEntry{
 		// owner (field 6): "" for a handle never claimed, else the
 		// handle-scope nullifier as 64 lowercase hex.
@@ -237,7 +241,7 @@ func main() {
 		"request_start": hreq.Start, "request_limit": hreq.Limit, "request": hex.EncodeToString(hreqBz),
 		"response": hex.EncodeToString(hresBz), "address": addr, "next": hres.Next, "entries": hres.Handles,
 	}
-	// Stake vintages (v1.3.0, x/shieldedstaking/types/vintage.go): the
+	// Stake vintages (x/shieldedstaking/types/vintage.go): the
 	// denom of a (validator, vintage), ParseDerthDenom over good and bad
 	// spellings, months, liveness and retirement times, and the stake
 	// commitment of a suffixed note.

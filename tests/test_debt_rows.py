@@ -103,7 +103,7 @@ def test_slash_events_agree_with_their_rows():
     moved = [a for _, a in _finalize(sc, "shieldedstaking_move_slashed")]
     (sd,) = [a for _, a in _finalize(sc, "shieldedstaking_slash_debt")]
     assert [(m["move_key"], m["retained"]) for m in moved] == [(r["move_key"], r["retained"]) for r in rows]
-    # v1.3.0: the debt is booked whole (no cap); no move was past its window.
+    # Debt is booked whole (no cap); no move was past its window.
     assert int(sd["debt"]) == sum(int(m["debt"]) for m in moved) and int(sd["entries"]) == 2
     assert sd["late_moves"] == "0"
     # The rows are the two redelegations' moves, keyed by their credit nullifiers.
@@ -321,7 +321,7 @@ def _ev(type_: str, **attrs) -> dict:
 
 
 def _slash(key="11" * 32, retained=90, debt_=10, index=1, root="22" * 32, total=None, src=V1, dst=V2, late=0):
-    """late: the slash_debt's late_moves (None: a pre-v1.3.0 event without it)."""
+    """late: the slash_debt's late_moves (None omits the attribute)."""
     extra = {} if late is None else {"late_moves": late}
     return [_ev("shieldedstaking_debt_row", move_key=key, retained=retained, index=index, root=root),
             _ev("shieldedstaking_move_slashed", move_key=key, src_validator=src, dst_validator=dst, debt=debt_,
@@ -330,23 +330,19 @@ def _slash(key="11" * 32, retained=90, debt_=10, index=1, root="22" * 32, total=
                 debt=debt_ if total is None else total, entries=1, **extra)]
 
 
-def _parse(fin, txs=()):
-    return events.parse_block(5, 0, "H", {"height": "5", "finalize_block_events": fin,
-                                          "txs_results": [{"code": 0, "events": list(txs)}] if txs else []})
+def _parse(fin, txs=(), time=1801443600):
+    return events.parse_block(5, time, "H", {"height": "5", "finalize_block_events": fin,
+                                             "txs_results": [{"code": 0, "events": list(txs)}] if txs else []})
 
 
 def test_a_slash_parses_to_its_row():
     d = _parse(_slash())
     assert d.debt_rows == [events.DebtRow(bytes([0x11]) * 32, 90, 1, bytes([0x22]) * 32)]
-    # Before v1.3.0 (no late_moves) the book could cap the slash_debt below
-    # its moves' sum.
-    assert _parse(_slash(total=3, late=None)).debt_rows
 
 
 def test_late_moves_owe_nothing():
-    # v1.3.0: a late move (its label may have cleared) gets no debt row and
-    # no move_slashed; the slash_debt counts it and books the in-window
-    # moves' debt whole.
+    # A late move (its label may have cleared) gets no debt row and no
+    # move_slashed; the slash_debt counts it and books in-window debt whole.
     assert _parse(_slash(late=2)).debt_rows
     only_late = [_ev("shieldedstaking_slash_debt", src_validator=V1, dst_validator=V2, value=50, debt=0, entries=1,
                      late_moves=1)]
@@ -361,7 +357,7 @@ def test_late_moves_owe_nothing():
     ([_slash()[0], _slash(retained=91)[1], _slash()[2]], "does not follow its debt row"),
     ([_slash()[0], _slash(key="33" * 32)[1], _slash()[2]], "does not follow its debt row"),
     (_slash(total=11), "debt 11, its moves owe 10"),
-    (_slash(total=11, late=None), "debt 11, its moves owe 10"),
+    (_slash(late=None), "late_moves: not an integer"),
     (_slash(total=9), "debt 9, its moves owe 10"),
     ([_ev("shieldedstaking_slash_debt", src_validator=V1, dst_validator=V2, value=50, debt=1, entries=1,
           late_moves=1)], "debt 1, its moves owe 0"),
@@ -381,7 +377,7 @@ def test_malformed_slash_events_are_refused(fin, match):
 
 def _redelegate(**over):
     a = dict(src_validator=V1, dst_validator=V2, derth=10, value=11, credited=9, queued=1, bonded=10,
-             completion_time=1, move_key="44" * 32, move_time=100)
+             completion_time=1, move_key="44" * 32, move_time=100, vintage=202702, dst_vintage=202702)
     a.update(over)
     return {"type": "shieldedstaking_redelegate", "attributes": [{"key": k, "value": str(v)} for k, v in a.items()]}
 
@@ -396,7 +392,7 @@ def test_a_redelegation_names_its_credit_nullifier():
 
 
 @pytest.mark.parametrize("ev,match", [
-    (_redelegate(minted=9), "before dff3a9b"),
+    (_redelegate(minted=9), "unexpected `minted`"),
     (_redelegate(move_key="66" * 32), "not a stake nullifier of this block"),
     (_redelegate(credited="x"), "credited: not an integer"),
     (_redelegate(move_time=-1), "move_time: negative"),

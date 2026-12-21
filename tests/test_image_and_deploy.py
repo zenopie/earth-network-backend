@@ -129,7 +129,7 @@ def test_earthd_pin_is_one_version_and_sha_and_refuses_pre_relaunch():
     assert not builds("v1.0.0", old_v100)
     assert not builds("v1.0.1", old_v100)
     assert builds("v1.0.0", "b" * 64)
-    assert builds("v1.1.0", "c" * 64)
-    assert not builds("v1.1.0", "not-a-sha")
+    assert builds("v1.0.1", "c" * 64)
+    assert not builds("v1.0.1", "not-a-sha")
     # Nothing else hard-codes a version or a checksum.
     assert docker.count("${EARTHD_VERSION}") >= 2 and docker.count("${EARTHD_SHA256}") >= 2

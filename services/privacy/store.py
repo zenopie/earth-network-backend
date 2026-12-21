@@ -203,9 +203,9 @@ class Store:
                     f"block {d.height}: note at position {n.position}, expected {notes}"
                     + (" (history before the start height is missing)" if not last and notes == 0 else "")
                 )
-            c.execute("INSERT INTO notes (position, cm, ciphertext, height, amount, owner_pk, rho, rcm)"
-                      " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                      (n.position, n.cm, n.ciphertext, d.height, n.amount, n.owner_pk, n.rho, n.rcm))
+            c.execute("INSERT INTO notes (position, cm, ciphertext, height, amount, owner_pk, rho, rcm, cv, out_ciphertext)"
+                      " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                      (n.position, n.cm, n.ciphertext, d.height, n.amount, n.owner_pk, n.rho, n.rcm, n.cv, n.out_ciphertext))
             notes += 1
 
         for nf in d.nullifiers:

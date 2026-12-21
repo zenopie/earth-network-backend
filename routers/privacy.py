@@ -13,13 +13,13 @@ keys.
 and, under base = /privacy/<chain_id>/<genesis>:
 
     GET {base}/status
-    GET {base}/notes?from_pos=&limit=            [position, height, cm, ciphertext, amount, owner_pk, rho, rcm]
+    GET {base}/notes?from_pos=&limit=            [position, height, cm, ciphertext, amount, owner_pk, rho, rcm, cv, out_ciphertext]
     GET {base}/nullifiers?from_height=&limit=    [[height, [nf, ...]], ...]
     GET {base}/identity?from_index=&limit=       [index, height, leaf, zeroed_height, time]
     GET {base}/identity/zeroed?from_height=&limit=  [[height, [index, ...]], ...]
     GET {base}/roots/latest
     GET {base}/rates?epoch=
-    GET {base}/stake/notes?from_pos=&limit=          [position, height, cm, ciphertext]  (format 2)
+    GET {base}/stake/notes?from_pos=&limit=          [position, height, cm, ciphertext]
     GET {base}/stake/nullifiers?from_height=&limit=  [[height, [nf, ...]], ...]
     GET {base}/stake/nullifier-tree?from_index=&limit=  [index, nf, height]
     GET {base}/stake/roots?from_height=&limit=       [height, root, tree_size, time]
@@ -37,21 +37,22 @@ URLs under it. A wallet should keep the (chain_id, genesis) its local sync
 was built from and start over when status names another.
 
 The stake streams are x/shieldedstaking's stake note tree (owner-locked
-derth/<valoper>[/<YYYYMM>] notes: since chain v1.3.0 the asset names
-the stake vintage, the base vintage's unsuffixed; services/privacy/vintages),
-served exactly like the pool's. An undelegation's
-payout is pool notes (ordinary minted rows of /notes, split ones sharing a
-ciphertext), not stake notes. Every stake note is a stake proof output (the
-chain mints none) with its 201-byte wallet stake ciphertext, the slash label
-inside: stake rows are format STAKE_NOTE_FORMAT
+derth/<valoper>[/<YYYYMM>] notes: the asset names the stake vintage, with
+the base vintage unsuffixed; services/privacy/vintages), served exactly like
+the pool's. An undelegation's payout is pool notes (ordinary minted rows of
+/notes, split ones sharing a ciphertext), not stake notes. Every stake note
+is a stake proof output (the chain mints none) with its 201-byte wallet stake
+ciphertext, the slash label inside: stake rows are format STAKE_NOTE_FORMAT
 (2), [position, height, cm, ciphertext], stated on every page ("format") and
-in status ("stake_note_format"). Every pool note but an open one has a ciphertext
-(minted: the 177-byte amount-blind v2 one). An open note (the referral note
+in status ("stake_note_format"). Every pool note except an open one has a
+ciphertext (minted: the 177-byte amount-blind v2 one). Bundle outputs also
+carry cv (64B hex) and out_ciphertext (80B base64) for OVK/FVK recovery, null
+on shielded, chain-minted, and open notes. An open note (the referral note
 the chain mints to a referrer handle's address, chain ORCHARD_DESIGN.md
 section 16) has ciphertext null and its public opening in owner_pk, rho and
 rcm (hex), null on every other row; the owner's wallet matches rows whose
 owner_pk is its own and checks cm = H(TAG_CM, AssetID(denom), amount,
-PC(owner_pk, rho, rcm)). Note rows are format NOTE_FORMAT (2), stated on
+PC(owner_pk, rho, rcm)). Note rows are format NOTE_FORMAT (3), stated on
 every notes page ("format") and in status ("note_format").
 
 The stake nullifier tree (x/shieldedstaking, ORCHARD_DESIGN.md section 15)
@@ -346,8 +347,8 @@ def _height_stream(
 
 # Row formats, stated on every page ("format") and in status. A wallet
 # refuses a page whose format it does not know.
-NOTE_FORMAT = 2
-NOTE_FIELDS = ["position", "height", "cm", "ciphertext", "amount", "owner_pk", "rho", "rcm"]
+NOTE_FORMAT = 3
+NOTE_FIELDS = ["position", "height", "cm", "ciphertext", "amount", "owner_pk", "rho", "rcm", "cv", "out_ciphertext"]
 STAKE_NOTE_FORMAT = 2
 STAKE_NOTE_FIELDS = ["position", "height", "cm", "ciphertext"]
 DEBT_ROW_FIELDS = ["index", "key", "retained", "height", "updated_height"]
@@ -390,7 +391,7 @@ def status(response: Response):
 def notes(response: Response, from_pos: int = Query(0, ge=0, le=MAX_INT), limit: int | None = Query(None, ge=1, le=MAX_INT)):
     return _aligned_stream(
         response,
-        "SELECT position, height, cm, ciphertext, amount, owner_pk, rho, rcm FROM notes"
+        "SELECT position, height, cm, ciphertext, amount, owner_pk, rho, rcm, cv, out_ciphertext FROM notes"
         " WHERE position BETWEEN ? AND ? ORDER BY position",
         from_pos,
         limit,
@@ -401,6 +402,7 @@ def notes(response: Response, from_pos: int = Query(0, ge=0, le=MAX_INT), limit:
         format_row=lambda r: [
             r[0], r[1], r[2].hex(), base64.b64encode(r[3]).decode() if r[3] else None,
             r[4], _hex_or_none(r[5]), _hex_or_none(r[6]), _hex_or_none(r[7]),
+            _hex_or_none(r[8]), base64.b64encode(r[9]).decode() if r[9] else None,
         ],
         cache_control=lambda c, rows, complete: _closed(complete, rows[-1][1] if rows else 0, c),
         extra=lambda c, rows, complete, last: {"format": NOTE_FORMAT},

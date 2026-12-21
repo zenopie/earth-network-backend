@@ -195,7 +195,7 @@ def seed_chain(path: str, chain_id: str = "earth-test", genesis_hash: str = "ab"
     store.close()
 
 
-BASE = "/privacy/earth-1/" + "ab" * 8
+BASE = "/privacy/earth-3/" + "ab" * 8
 
 
 def set_meta(**kv):

@@ -72,15 +72,13 @@ func TestRecordRedelegateSlashDebt(t *testing.T) {
 	e.invariants()
 }
 
-// TestRecordGroundworksLease: Groundworks leases in blocks (chain 654f698,
-// 653e240; votes by stake note since v1.2.0, no stake vote lease since
-// v1.3.0), at the shortest operator lease (one day). A stake note voting a
-// split (MsgRestake), re-cast by a restake voting the same split halfway
-// through what was its lease, standing past it (a stake vote ends with its
-// vintage, not a lease: the vote has no split_expires_at since v1.3.0's fix
-// pass 1); and an operator's
-// MsgSetAllocations vote lapsing at its lease end (x/allocation
-// split_lapsed).
+// TestRecordGroundworksLease: Groundworks leases in blocks (votes by stake
+// note, no stake vote lease), at the shortest operator lease (one day). A
+// stake note voting a split (MsgRestake), re-cast by a restake voting the
+// same split halfway through what was its lease, standing past it (a stake
+// vote ends with its vintage, not a lease: the vote has no split_expires_at);
+// and an operator's MsgSetAllocations vote lapsing at its lease end
+// (x/allocation split_lapsed).
 func TestRecordGroundworksLease(t *testing.T) {
 	e := initStakeEnv(t)
 	vB, opKey := e.createValidator(1000 * ssErth)
@@ -151,7 +149,7 @@ func TestRecordGroundworksLease(t *testing.T) {
 	e.invariants()
 }
 
-// TestRecordStakeVintages: stake vintages (v1.3.0) in blocks. A January
+// TestRecordStakeVintages: stake vintages in blocks. A January
 // delegation on the base vintage's unsuffixed derth/<valoper>; in February
 // most of it checks in (MsgCheckIn naming credit_vintage February: the
 // change stays in January, the credit is an unlabelled
@@ -163,7 +161,7 @@ func TestRecordGroundworksLease(t *testing.T) {
 // boundary its vote is swept (action "retired") and the vintage is
 // retiring; at the next epoch end (EndBlock) its supply leaves the book as
 // a held undelegation, undelegated at once; the change note, still on the
-// unsuffixed asset a pre-v1.3.0 wallet built it with, then withdraws whole
+// unsuffixed base-vintage asset, then withdraws whole
 // (MsgUndelegate, vintage 0) and its share is paid at the record's
 // maturity. February stays live throughout.
 func TestRecordStakeVintages(t *testing.T) {

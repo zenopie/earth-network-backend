@@ -4,10 +4,12 @@ What the chain emits (privacy/orchard; names in x/shielded/types/events.go,
 x/personhood/keeper/identity.go, x/shieldedstaking/types/events.go and
 x/shieldedstaking/keeper/stake_tree.go):
 
-    shielded_note        position, commitment (hex), ciphertext (base64)
-                         (a bundle's action outputs, MsgSend's included, and
-                         every chain-minted note; a minted note's ciphertext
-                         is its required 177-byte amount-blind v2 one)
+    shielded_note        position, commitment (hex), ciphertext (base64),
+                         and for bundle action outputs cv (64B hex) and
+                         out_ciphertext (80B base64) for OVK/FVK recovery
+                         (absent or empty on shielded, chain-minted, and open
+                         notes; a minted note's ciphertext is its required
+                         177-byte amount-blind v2 one)
     shielded_shield      sender, amount, position, ciphertext  (a public-value note)
     shielded_mint        module, amount, position, ciphertext  (a public-value note)
                          ciphertext repeats the shielded_note's; checked equal.
@@ -57,20 +59,15 @@ x/shieldedstaking/keeper/stake_tree.go):
                          succession. Checked the same way; nothing is
                          stored (the backend serves no caretaker directory).
 
-Groundworks (chain v1.2.0: votes by stake note, read by wallets from the
-chain's own Query/GroundworksVotes; nothing here is stored). Blocks from
-before v1.2.0 carry shieldedstaking_position events of the retired
-positions: ignored.
+Groundworks (votes by stake note, read by wallets from the chain's own
+Query/GroundworksVotes; nothing here is stored):
 
-    shieldedstaking_groundworks_vote  action, ..., vintage (v1.3.0): a stake
-                         vote has no lease (the v1.3.0 event has no
-                         split_expires_at; one is not read if present) and
-                         ends with its vintage: the sweep deletes it as
-                         action "retired" once the vintage has retired
-                         ("lapsed" no longer occurs). With a vintage, "cast"
-                         is checked live in the block's month, "retired"
-                         checked retired; nothing is stored. Votes from
-                         before v1.3.0 (no vintage) are passed over.
+    shieldedstaking_groundworks_vote  action, ..., vintage: a stake vote has
+                         no lease (`split_expires_at` is not read) and ends
+                         with its vintage: the sweep deletes it as action
+                         "retired" once the vintage has retired. "cast" is
+                         checked live in the block's month, "retired" checked
+                         retired; nothing is stored.
 
     split_lapsed         stream, voter (an account), expires_at: an
                          operator's MsgSetAllocations split lapsed
@@ -78,10 +75,10 @@ positions: ignored.
                          the block); nothing is stored: operator votes are
                          public chain state (Query/Voter expires_at).
 
-Lease alerts (x/allocation/types/events.go, chain 7033eac; none halts the
-chain, none changes anything this index stores). Logged, never checked, so
-an attribute the chain adds or drops cannot halt the indexer. Since v1.3.0
-only operators' splits are leased (lapser is always "account"):
+Lease alerts (x/allocation/types/events.go; none halts the chain, none
+changes anything this index stores). Logged, never checked, so an attribute
+the chain adds or drops cannot halt the indexer (only operators' splits are
+leased; lapser is always "account"):
 
     lease_retire_failed  stream, lapser (account), key,
                          expires_at, retry_at, error: a lease due could
@@ -96,12 +93,11 @@ only operators' splits are leased (lapser is always "account"):
     shieldedstaking_epoch            epoch (the one that just ended)
 
 The stake note tree (x/shieldedstaking's own append-only depth-32 Poseidon2
-tree of owner-locked derth notes, its own nullifier set and roots). Since
-v1.3.0 a note's asset is AssetID(derth/<valoper>/<YYYYMM>), its stake
-vintage, except the base vintage's unsuffixed derth/<valoper> (every note
-made before v1.3.0); services/privacy/vintages. The asset is inside the
-ciphertext and the commitment only: no event names it, and the tree is the
-same tree whatever the vintages.
+tree of owner-locked derth notes, its own nullifier set and roots). A note's
+asset is AssetID(derth/<valoper>/<YYYYMM>), its stake vintage, except the
+base vintage's unsuffixed derth/<valoper> (services/privacy/vintages). The
+asset is inside the ciphertext and the commitment only: no event names it,
+and the tree is the same tree whatever the vintages.
 The chain mints no stake note: every one is a stake proof output
 (ORCHARD_DESIGN.md section 20), and an undelegation's payout is pool notes
 (above):
@@ -144,31 +140,26 @@ module's redelegation entries):
                                      debt, retained: right after its row,
                                      checked to repeat its key and retained.
     shieldedstaking_slash_debt       src_validator, dst_validator, value, debt,
-                                     entries, late_moves (v1.3.0): after its
-                                     moves, checked to name their validators
-                                     and exactly their debt summed. A late
-                                     move (move_time below the highest
-                                     clear_before named: its label may have
-                                     cleared) owes nothing, has no debt row
-                                     and no move_slashed; late_moves counts
-                                     them (an integer; absent before v1.3.0,
-                                     when the book could cap the debt, so
-                                     there it is checked at most the sum).
+                                     entries, late_moves: after its moves,
+                                     checked to name their validators and
+                                     exactly their debt summed. A late move
+                                     (move_time below the highest clear_before
+                                     named: its label may have cleared) owes
+                                     nothing, has no debt row and no
+                                     move_slashed; late_moves counts them.
     shieldedstaking_redelegate       src_validator, dst_validator, derth,
                                      value, credited, queued, bonded,
                                      completion_time, move_key (the credit
-                                     nullifier), move_time: move_key checked
-                                     to be a stake nullifier of the block;
-                                     an event with `minted` is refused.
-                                     v1.3.0 adds vintage (the source notes',
-                                     checked live) and dst_vintage (where
-                                     the credit lands, MsgRedelegate's
-                                     credit_vintage: checked to be the
-                                     block's month, or the previous one in
-                                     the month's first hour, the grace).
-                                     Nothing of it is stored.
+                                     nullifier), move_time, vintage (the
+                                     source notes', checked live), dst_vintage
+                                     (where the credit lands, checked to be
+                                     the block's month, or the previous one in
+                                     the month's first hour, the grace):
+                                     move_key checked to be a stake nullifier
+                                     of the block; an event with `minted` is
+                                     refused. Nothing of it is stored.
 
-Stake vintages (chain v1.3.0, ORCHARD_DESIGN.md 8.9; services/privacy/vintages).
+Stake vintages (ORCHARD_DESIGN.md 8.9; services/privacy/vintages).
 A vintage is a UTC month YYYYMM, live in its month and the 12 after it; the
 block's month is its header time's. Each event is checked against it;
 nothing is stored (wallets read Query/VintageBooks from the chain). A credit
@@ -228,10 +219,8 @@ shielded_unshield / _spend_to_module / _fee / _asset, the dex's LP events
 (private LP shares are ordinary shielded_note events; add/remove/complete
 liquidity events name no provider), shieldedstaking_delegate / _undelegate
 (validator, derth, value, epoch, payout_id; read only for their vintage) /
-_upgrade_v1_3_0 (vintage, books, votes, moves, failures) / _epoch_failure
-(its v1.3.0 stages vintage_sweep, vintage_totals (the monthly pass, per
-book), retire_vintage (the epoch-end booking), vintage_resync, dead_votes
-("vote <id> parked"), upgrade_v1_3_0/<step> included) / _matured
+_epoch_failure (vintage_sweep, vintage_totals, retire_vintage,
+vintage_resync, dead_votes) / _matured
 (validator, epoch, value, payout) / _unbond_payout_failed (payout_id,
 validator, epoch, attempts, retry_at, error: kept and retried, nothing
 minted) / _stake_vote (vote_nullifiers: both slots' vote nullifiers, a padded
@@ -289,6 +278,9 @@ class Note:
     owner_pk: bytes | None = None
     rho: bytes | None = None
     rcm: bytes | None = None
+    # Bundle outputs carry cv (64B) and out_ciphertext (80B) for OVK/FVK recovery.
+    cv: bytes | None = None
+    out_ciphertext: bytes | None = None
 
 
 @dataclass
@@ -439,7 +431,7 @@ class BlockDelta:
     split_lapses: list[SplitLapse] = field(default_factory=list)
     # Lease alerts (event type, attributes), for the log only.
     lease_alerts: list[tuple[str, dict[str, str]]] = field(default_factory=list)
-    # Stake vintages (v1.3.0): retirements, retired notes' withdrawals and
+    # Stake vintages: retirements, retired notes' withdrawals and
     # check-ins, each checked against the block's month (not stored).
     vintage_retired: list[VintageRetired] = field(default_factory=list)
     retired_withdrawals: list[RetiredWithdrawal] = field(default_factory=list)
@@ -453,6 +445,9 @@ def _attrs(event: dict) -> dict[str, str]:
     return out
 
 
+OUT_CIPHERTEXT_BYTES = 80
+
+
 def _hex32(value: str, what: str) -> bytes:
     try:
         b = bytes.fromhex(value)
@@ -460,6 +455,16 @@ def _hex32(value: str, what: str) -> bytes:
         raise EventError(f"{what}: not hex") from exc
     if len(b) != 32:
         raise EventError(f"{what}: {len(b)} bytes, want 32")
+    return b
+
+
+def _hex64(value: str, what: str) -> bytes:
+    try:
+        b = bytes.fromhex(value)
+    except ValueError as exc:
+        raise EventError(f"{what}: not hex") from exc
+    if len(b) != 64:
+        raise EventError(f"{what}: {len(b)} bytes, want 64")
     return b
 
 
@@ -483,7 +488,7 @@ def _b64(value: str, what: str) -> bytes:
 def _stake_note(a: dict[str, str]) -> StakeNote:
     w = "shieldedstaking_stake_note"
     if "spc" in a or "denom" in a or "amount" in a:
-        raise EventError(f"{w}: a chain-minted stake note (denom/amount/spc): a chain before dff3a9b")
+        raise EventError(f"{w}: unexpected chain-minted stake note attributes (denom/amount/spc)")
     if "ciphertext" not in a:
         raise EventError(f"{w}: no ciphertext")
     ct = _b64(a["ciphertext"], f"{w} ciphertext")
@@ -540,11 +545,9 @@ def _check_credit(m: int, what: str, time: int) -> None:
 
 def _check_msg_vintage(a: dict[str, str], what: str, time: int, *, credit: bool = False,
                        key: str = "vintage") -> None:
-    """A stake msg event's vintage attribute (v1.3.0; absent before): a
-    vintage live in the block's month, or a credit vintage when credit."""
-    if key not in a:
-        return
-    m = _vintage(a[key], f"{what} {key}")
+    """A stake msg event's vintage attribute: a vintage live in the block's
+    month, or a credit vintage when credit."""
+    m = _vintage(a.get(key), f"{what} {key}")
     if credit:
         _check_credit(m, f"{what}: {key}", time)
         return
@@ -554,16 +557,14 @@ def _check_msg_vintage(a: dict[str, str], what: str, time: int, *, credit: bool 
 
 
 def _check_gw_vote(a: dict[str, str], cur: int) -> None:
-    """A stake note's Groundworks vote event with a vintage (v1.3.0; before
-    it, votes were leased and carried none, and are passed over): a vote is
-    cast in a live vintage (no lease: split_expires_at, gone since v1.3.0,
-    is not read), and the sweep
-    deletes it ("retired") only once its vintage has retired. Other actions
-    (cancelled, by a spend, even of a retired note; matured) are not read."""
-    if "vintage" not in a or a.get("action") not in ("cast", "retired"):
+    """A stake note's Groundworks vote event: a vote is cast in a live vintage
+    (no lease: split_expires_at is not read), and the sweep deletes it
+    ("retired") only once its vintage has retired. Other actions (cancelled,
+    by a spend, even of a retired note; matured) are not read."""
+    if a.get("action") not in ("cast", "retired"):
         return
     w = f"shieldedstaking_groundworks_vote {a.get('action', '')}"
-    m = _vintage(a["vintage"], f"{w} vintage")
+    m = _vintage(a.get("vintage"), f"{w} vintage")
     if a.get("action") == "cast":
         if not vintages.is_live(m, cur):
             raise EventError(f"{w}: vintage {m} is not live in {cur}")
@@ -647,7 +648,7 @@ class _BlockAccumulator:
     def __init__(self, height: int, time: int, block_hash: str):
         self.height = height
         self.time = time
-        self.month = vintages.month_of(time)  # the block's stake vintage (v1.3.0)
+        self.month = vintages.month_of(time)  # the block's stake vintage
         self.delta = BlockDelta(height=height, time=time, hash=block_hash)
         self.notes_by_pos: dict[int, Note] = {}
         self.mint_module: dict[int, str] = {}        # position -> shielded_mint module
@@ -676,10 +677,23 @@ class _BlockAccumulator:
         if t == "shielded_note":
             a = _attrs(ev)
             ct = _b64(a.get("ciphertext", ""), "shielded_note ciphertext")
+            cv = None
+            out_ct = None
+            raw_cv = a.get("cv", "")
+            raw_out_ct = a.get("out_ciphertext", "")
+            if raw_cv or raw_out_ct:
+                if not raw_cv or not raw_out_ct:
+                    raise EventError("shielded_note: cv and out_ciphertext must appear together")
+                cv = _hex64(raw_cv, "shielded_note cv")
+                out_ct = _b64(raw_out_ct, "shielded_note out_ciphertext")
+                if len(out_ct) != OUT_CIPHERTEXT_BYTES:
+                    raise EventError(f"shielded_note out_ciphertext: {len(out_ct)} bytes, want {OUT_CIPHERTEXT_BYTES}")
             n = Note(
                 _int(a.get("position"), "shielded_note position"),
                 _hex32(a.get("commitment", ""), "shielded_note commitment"),
                 ct,
+                cv=cv,
+                out_ciphertext=out_ct,
             )
             d.notes.append(n)
             self.notes_by_pos[n.position] = n
@@ -689,6 +703,8 @@ class _BlockAccumulator:
             n = self.notes_by_pos.get(_int(a.get("position"), f"{t} position"))
             if n is None:
                 raise EventError(f"{t} names position {a.get('position')}, not a note of this block")
+            if n.cv is not None or n.out_ciphertext is not None:
+                raise EventError(f"{t} at position {n.position}: public mint/shield must not carry cv or out_ciphertext")
             n.amount = a.get("amount") or None
             if t == "shielded_mint":
                 self.mint_module[n.position] = a.get("module", "")
@@ -798,7 +814,7 @@ class _BlockAccumulator:
             a = _attrs(ev)
             w = "shieldedstaking_redelegate"
             if "minted" in a:
-                raise EventError(f"{w}: `minted` (a chain-minted derth/<dst> note): a chain before dff3a9b")
+                raise EventError(f"{w}: unexpected `minted` attribute on redelegation")
             _int(a.get("credited"), f"{w} credited")
             _int(a.get("move_time"), f"{w} move_time")
             self.move_keys.append(_hex32(a.get("move_key", ""), f"{w} move_key"))
@@ -941,8 +957,8 @@ def parse_block(height: int, time: int, block_hash: str, results: dict) -> Block
 
 def _check_slash_debt(a: dict[str, str], moves: list[tuple[str, str, int]]) -> None:
     """A slash_debt names the validators of the moves it charged (those
-    since the previous slash_debt) and at most their debt summed: the module
-    books the moves' debt, capped by the destination's supply."""
+    since the previous slash_debt) and exactly their debt summed; late moves
+    owe nothing and have no debt row."""
     w = "shieldedstaking_slash_debt"
     src, dst = a.get("src_validator", ""), a.get("dst_validator", "")
     if not src or not dst:
@@ -950,18 +966,12 @@ def _check_slash_debt(a: dict[str, str], moves: list[tuple[str, str, int]]) -> N
     debt = _int(a.get("debt"), f"{w} debt")
     _int(a.get("value"), f"{w} value")
     _int(a.get("entries"), f"{w} entries")
+    _int(a.get("late_moves"), f"{w} late_moves")
     for s_, d_, _ in moves:
         if (s_, d_) != (src, dst):
             raise EventError(f"{w} {src} -> {dst}: a move of {s_} -> {d_} before it")
     owed = sum(x for _, _, x in moves)
-    if "late_moves" in a:
-        # v1.3.0: every in-window move's debt is booked whole on its live
-        # vintage (less is an invariant failure, and the guarded settle then
-        # writes nothing, events included); late moves owe nothing.
-        _int(a["late_moves"], f"{w} late_moves")
-        if debt != owed:
-            raise EventError(f"{w} {src} -> {dst}: debt {debt}, its moves owe {owed}")
-    elif debt > owed:
+    if debt != owed:
         raise EventError(f"{w} {src} -> {dst}: debt {debt}, its moves owe {owed}")
 
 

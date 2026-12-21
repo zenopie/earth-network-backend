@@ -26,7 +26,7 @@ def test_reimport_reuses_the_registered_type():
 
 def test_shield_response_parses_from_simulate_json():
     # A simulate answer carries MsgShieldResponse in msg_responses; cosmpy
-    # parses it by type URL, which failed on earth-1 at launch.
+    # parses it by type URL.
     from google.protobuf import json_format
     from cosmpy.protos.cosmos.tx.v1beta1 import service_pb2
     body = {"gas_info": {"gas_wanted": "0", "gas_used": "1"},

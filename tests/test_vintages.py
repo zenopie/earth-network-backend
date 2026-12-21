@@ -1,5 +1,4 @@
-"""Stake vintages (chain v1.3.0, ORCHARD_DESIGN.md 8.9) as the indexer sees
-them.
+"""Stake vintages (ORCHARD_DESIGN.md 8.9) as the indexer sees them.
 
 The denom and month rules (services/privacy/vintages) against the chain's Go
 (zk_vectors.json, bin/zkvectors), the month-boundary grace included. Then
@@ -33,7 +32,8 @@ from services.zk import privacy
 from tests.privacy_fixtures import ChainClient, FakeRPC, load
 from tests.stake_fixtures import summary
 
-VEC = json.load(open(os.path.join(os.path.dirname(__file__), "fixtures", "privacy", "zk_vectors.json")))["vintages"]
+ROOT_VEC = json.load(open(os.path.join(os.path.dirname(__file__), "fixtures", "privacy", "zk_vectors.json")))
+VEC = ROOT_VEC["vintages"]
 SCENARIO = "TestRecordStakeVintages"
 CHECK_IN = "TestCheckInProof"
 VAL = "earthvaloper1v"
@@ -79,7 +79,7 @@ def test_months_match_go():
 def test_vintaged_asset_and_stake_commitment_match_go():
     assert hx(privacy.asset_id(VEC["asset"]["denom"])) == VEC["asset"]["id"]
     d = VEC["stake_cm"]
-    spc = privacy.stake_pc(privacy.owner_pk(42), 7, 9)
+    spc = privacy.stake_pc(privacy.owner_pk(int(ROOT_VEC["g_spend_x"], 16), int(ROOT_VEC["g_spend_y"], 16), 42), 7, 9)
     assert hx(privacy.stake_cm(privacy.asset_id(d["denom"]), int(d["amount"]), spc)) == d["cm"]
     # The base vintage's unsuffixed denom is another asset than its
     # suffixed spelling (which the chain never supplies).
@@ -268,7 +268,7 @@ def test_well_formed_vintage_events_parse():
         _ev("shieldedstaking_groundworks_vote", action="retired", vintage=RETIRED),
         # A spend of a retired note cancels its vote: not checked.
         _ev("shieldedstaking_groundworks_vote", action="cancelled", vintage=RETIRED),
-        # split_expires_at (gone since v1.3.0's fix pass 1) is not read.
+        # split_expires_at is ignored if present.
         _ev("shieldedstaking_groundworks_vote", action="cast", vintage=LIVE_OLD, split_expires_at=FEB + 86400),
         _ev("shieldedstaking_slash_debt", src_validator=VAL, dst_validator=VAL, value=5, debt=0, entries=1, late_moves=1),
     ], end=[
@@ -316,15 +316,14 @@ def test_the_grace_refuses(ev, match):
         _parse([ev], time=FEB_GRACE)
 
 
-def test_events_from_before_vintages_parse():
-    # v1.2.x: no vintage on a stake msg's events, leased Groundworks votes.
-    d = _parse([
-        _ev("shieldedstaking_delegate", validator=VAL, derth=5),
-        _ev("shieldedstaking_undelegate", validator=VAL, derth=5, epoch=1, payout_id=0),
-        _ev("shieldedstaking_groundworks_vote", action="cast", split_expires_at=FEB + 86400),
-        _ev("shieldedstaking_groundworks_vote", action="lapsed", split_expires_at=FEB - 1),
-    ])
-    assert d.check_ins == d.vintage_retired == d.retired_withdrawals == []
+@pytest.mark.parametrize("ev", [
+    _ev("shieldedstaking_delegate", validator=VAL, derth=5),
+    _ev("shieldedstaking_undelegate", validator=VAL, derth=5, epoch=1, payout_id=0),
+    _ev("shieldedstaking_groundworks_vote", action="cast", split_expires_at=FEB + 86400),
+])
+def test_events_missing_vintage_are_refused(ev):
+    with pytest.raises(events.EventError, match="vintage"):
+        _parse([ev])
 
 
 @pytest.mark.parametrize("ev, match", [
