@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Shared Akash .env loading and response redaction helpers for bin/ tools."""
+from __future__ import annotations
+
 import json
 import os
 import re

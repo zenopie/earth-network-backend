@@ -71,14 +71,11 @@ def update_env_dseq(path: str, dseq: str) -> str:
         raw = fh.read()
     bak = path + ".bak"
     bak_fd = os.open(bak, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    try:
-        os.chmod(bak, 0o600)
-        with os.fdopen(bak_fd, "w") as bfh:
-            bfh.write(raw)
-            bfh.flush()
-            os.fsync(bfh.fileno())
-    except BaseException:
-        raise
+    os.fchmod(bak_fd, 0o600)
+    with os.fdopen(bak_fd, "w") as bfh:
+        bfh.write(raw)
+        bfh.flush()
+        os.fsync(bfh.fileno())
 
     lines = raw.splitlines()
     old = ""
@@ -100,7 +97,7 @@ def update_env_dseq(path: str, dseq: str) -> str:
     parent = os.path.dirname(os.path.abspath(path))
     tmp_fd, tmp_path = tempfile.mkstemp(prefix=".env.tmp.", dir=parent)
     try:
-        os.chmod(tmp_path, 0o600)
+        os.fchmod(tmp_fd, 0o600)
         with os.fdopen(tmp_fd, "w") as tfh:
             tfh.write("\n".join(new_lines) + "\n")
             tfh.flush()
