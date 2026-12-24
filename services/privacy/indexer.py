@@ -127,8 +127,13 @@ class Indexer:
 
     # --- lifecycle ---------------------------------------------------------
 
-    async def prepare(self) -> None:
-        """Checks the RPC serves the indexed chain and picks the next height."""
+    async def prepare(self) -> bool:
+        """Checks the RPC serves the indexed chain and picks the next height.
+
+        Returns False while a fresh chain has not committed block 1 yet
+        (pre-genesis, latest_height == 0), so run() keeps polling /status at
+        poll_seconds instead of entering RPC error backoff.
+        """
         if self.halted:
             raise Halted(self.halted)
         st = await self.rpc.status()
@@ -139,6 +144,8 @@ class Indexer:
         elif known != st["chain_id"]:
             self._halt(f"RPC serves chain {st['chain_id']}, index holds {known}")
         if self.store.meta("genesis_hash") is None:
+            if self.tip == 0:
+                return False
             # The chain's identity across relaunches (a chain can be
             # relaunched under the same chain id): the hash of its first
             # block, read once from a full-history node and never changed.
@@ -176,6 +183,7 @@ class Indexer:
             if start < st["earliest_height"]:
                 self._halt(f"start height {start} is below the node's earliest block {st['earliest_height']}; use a full-history node (rpc.erth.network)")
             self.next_height = start
+        return True
 
     async def _check_genesis(self, st: dict) -> None:
         """Halts unless the block at genesis_height still has genesis_hash.
@@ -363,10 +371,23 @@ class Indexer:
         stop = stop or asyncio.Event()
         backoff = poll_seconds
         prepared = False
+        waiting_genesis = False
         while not stop.is_set():
             try:
                 if not prepared:
-                    await self.prepare()
+                    ready = await self.prepare()
+                    if not ready:
+                        backoff = poll_seconds
+                        if not waiting_genesis:
+                            logger.info("privacy indexer: waiting for genesis block (chain %s at height 0)",
+                                        self.store.meta("chain_id"))
+                            waiting_genesis = True
+                        try:
+                            await asyncio.wait_for(stop.wait(), timeout=poll_seconds)
+                        except asyncio.TimeoutError:
+                            pass
+                        continue
+                    waiting_genesis = False
                     prepared = True
                     logger.info("privacy indexer from height %d (tip %d)", self.next_height, self.tip)
                 n = await self.step()

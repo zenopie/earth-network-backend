@@ -611,3 +611,61 @@ def test_blocks_keep_only_the_last_and_identity_heights(tmp_path):
     store = Store(path)
     assert {h for (h,) in store.conn.execute("SELECT height FROM blocks")} == rows
     store.close()
+
+
+def test_pre_genesis_height_zero_polls_status_without_error_backoff(db, caplog):
+    """Before genesis_time (latest_block_height == 0), prepare() returns False
+    without calling block_metas(1, 1) and run() keeps polling at poll_seconds
+    (no 60s error backoff), then indexes immediately once block 1 commits."""
+    import logging
+
+    sc = load("TestShieldedPoolEndToEnd")
+    rpc = _CometLike(sc, tip=0)
+    store = Store(db)
+    idx = Indexer(store, rpc)
+
+    # Direct prepare() at height 0 returns False and never calls block_metas.
+    assert run(idx.prepare()) is False
+    assert rpc.calls == ["status"]
+    assert store.meta("genesis_hash") is None
+    assert idx.halted is None
+
+    # run() polls /status cleanly (no WARNING / error backoff), then syncs
+    # immediately once block 1 arrives.
+    rpc.calls.clear()
+    status_polls = 0
+    orig_status = rpc.status
+
+    async def advancing_status():
+        nonlocal status_polls
+        status_polls += 1
+        if status_polls >= 4:
+            rpc.tip = len(sc["blocks"])
+        return await orig_status()
+
+    rpc.status = advancing_status
+
+    async def go():
+        stop = asyncio.Event()
+        task = asyncio.create_task(idx.run(stop, poll_seconds=0.01))
+        for _ in range(500):
+            if store.last_height() == len(sc["blocks"]):
+                break
+            await asyncio.sleep(0.01)
+        stop.set()
+        await asyncio.wait_for(task, timeout=5)
+
+    with caplog.at_level(logging.WARNING, logger="services.privacy.indexer"):
+        run(go())
+
+    assert status_polls >= 4
+    assert store.last_height() == len(sc["blocks"])
+    assert store.meta("genesis_hash") == sc["blocks"][0]["hash"].lower()
+    assert idx.halted is None
+    assert not caplog.records, f"unexpected warnings during height-0 polling: {caplog.records}"
+
+    # Contrast: once genesis_hash is recorded, seeing tip 0 still halts as a relaunch.
+    rpc_reset = _CometLike(sc, tip=0)
+    with pytest.raises(Halted, match="below the genesis height"):
+        run(Indexer(store, rpc_reset).prepare())
+    store.close()
