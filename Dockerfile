@@ -30,8 +30,8 @@ RUN pip install --no-cache-dir --require-hashes --only-binary=:all: --no-deps -r
 # change the node has and this binary lacks means refusing proofs the chain
 # would take. It must be the release of the chain the service grants on
 # (privacy/orchard; RELAUNCH.md in the deploy repo, section 4.1).
-ARG EARTHD_VERSION=v3.0.0
-ARG EARTHD_SHA256=35ff8bb3edef9e4c2dc8a885b48267564917a5f61e3404b9344c7542df06ea99
+ARG EARTHD_VERSION=v3.0.1
+ARG EARTHD_SHA256=449889f577582853725129206e9973c7611665741aa5d76d0b0a7183ffb1873f
 # Releases that cannot check the relaunch chain's MsgRegister (they predate
 # handles, the chain-id binding and error 1127): every registration would be
 # refused, and new humans could never get a gas note. The image refuses to
