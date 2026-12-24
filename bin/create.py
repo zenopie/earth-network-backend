@@ -65,6 +65,54 @@ def dig(o, key):
     return None
 
 
+def update_env_dseq(path: str, dseq: str) -> str:
+    """Back up .env to .env.bak (0o600), update or append DSEQ, and atomically replace."""
+    with open(path) as fh:
+        raw = fh.read()
+    bak = path + ".bak"
+    bak_fd = os.open(bak, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.chmod(bak, 0o600)
+        with os.fdopen(bak_fd, "w") as bfh:
+            bfh.write(raw)
+            bfh.flush()
+            os.fsync(bfh.fileno())
+    except BaseException:
+        raise
+
+    lines = raw.splitlines()
+    old = ""
+    found = False
+    new_lines = []
+    for line in lines:
+        if line.startswith("DSEQ="):
+            if not found:
+                old = line.split("=", 1)[1]
+                new_lines.append(f"DSEQ={dseq}")
+                found = True
+            else:
+                new_lines.append(line)
+        else:
+            new_lines.append(line)
+    if not found:
+        new_lines.append(f"DSEQ={dseq}")
+
+    parent = os.path.dirname(os.path.abspath(path))
+    tmp_fd, tmp_path = tempfile.mkstemp(prefix=".env.tmp.", dir=parent)
+    try:
+        os.chmod(tmp_path, 0o600)
+        with os.fdopen(tmp_fd, "w") as tfh:
+            tfh.write("\n".join(new_lines) + "\n")
+            tfh.flush()
+            os.fsync(tfh.fileno())
+        os.replace(tmp_path, path)
+    except BaseException:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+    return old
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("tag")
@@ -108,10 +156,7 @@ def main():
     print(f"leased {dseq} on {a.provider}")
 
     path = os.path.join(HERE, ".env")
-    lines = open(path).read().splitlines()
-    old = next((l.split("=", 1)[1] for l in lines if l.startswith("DSEQ=")), "")
-    lines = [f"DSEQ={dseq}" if l.startswith("DSEQ=") else l for l in lines]
-    open(path, "w").write("\n".join(lines) + "\n")
+    old = update_env_dseq(path, dseq)
     print(f"DSEQ in .env: {old or '(unset)'} -> {dseq}. Close {old} once {dseq} serves.")
 
 

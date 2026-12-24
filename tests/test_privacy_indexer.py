@@ -669,3 +669,63 @@ def test_pre_genesis_height_zero_polls_status_without_error_backoff(db, caplog):
     with pytest.raises(Halted, match="below the genesis height"):
         run(Indexer(store, rpc_reset).prepare())
     store.close()
+
+
+def test_genesis_hash_and_height_persist_atomically_in_one_tx(db, monkeypatch):
+    """genesis_hash and genesis_height are written inside a single Store._tx()
+    transaction so a crash mid-write cannot leave one without the other."""
+    sc = load("TestShieldedPoolEndToEnd")
+    store = Store(db)
+    tx_calls = 0
+    orig_tx = store._tx
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def counting_tx():
+        nonlocal tx_calls
+        tx_calls += 1
+        with orig_tx() as c:
+            yield c
+
+    monkeypatch.setattr(store, "_tx", counting_tx)
+    assert run(Indexer(store, FakeRPC(sc, tip=2)).prepare()) is True
+    assert tx_calls == 1
+    assert store.meta("genesis_hash") == sc["blocks"][0]["hash"].lower()
+    assert store.meta("genesis_height") == "1"
+    store.close()
+
+
+def test_create_py_update_env_dseq_backup_append_and_atomic_0600(tmp_path):
+    """bin/create.py updates or appends DSEQ atomically with 0o600 permissions
+    and creates a 0o600 .env.bak backup."""
+    import importlib.util
+    import os
+    import stat
+
+    spec = importlib.util.spec_from_file_location(
+        "backend_create",
+        os.path.join(os.path.dirname(os.path.dirname(__file__)), "bin", "create.py"),
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    env_path = tmp_path / ".env"
+    env_path.write_text("AKASH_API_KEY=secret1\nOTHER=1\n")
+    os.chmod(env_path, 0o600)
+
+    # 1. Appends DSEQ when absent, backs up original to .env.bak (0o600).
+    old = mod.update_env_dseq(str(env_path), "123456")
+    assert old == ""
+    assert env_path.read_text() == "AKASH_API_KEY=secret1\nOTHER=1\nDSEQ=123456\n"
+    assert (tmp_path / ".env.bak").read_text() == "AKASH_API_KEY=secret1\nOTHER=1\n"
+    assert stat.S_IMODE(env_path.stat().st_mode) == 0o600
+    assert stat.S_IMODE((tmp_path / ".env.bak").stat().st_mode) == 0o600
+
+    # 2. Updates existing DSEQ in place and refreshes .env.bak.
+    old2 = mod.update_env_dseq(str(env_path), "789012")
+    assert old2 == "123456"
+    assert env_path.read_text() == "AKASH_API_KEY=secret1\nOTHER=1\nDSEQ=789012\n"
+    assert (tmp_path / ".env.bak").read_text() == "AKASH_API_KEY=secret1\nOTHER=1\nDSEQ=123456\n"
+    assert stat.S_IMODE(env_path.stat().st_mode) == 0o600
+    assert stat.S_IMODE((tmp_path / ".env.bak").stat().st_mode) == 0o600

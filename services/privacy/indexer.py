@@ -155,8 +155,11 @@ class Indexer:
             metas = await self.rpc.block_metas(e, e)
             if e not in metas:
                 raise RPCError(f"no block meta for the node's earliest block {e}")
-            self.store.set_meta("genesis_hash", metas[e][0].lower())
-            self.store.set_meta("genesis_height", str(e))
+            with self.store._tx() as c:
+                c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                          ("genesis_hash", metas[e][0].lower()))
+                c.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                          ("genesis_height", str(e)))
         else:
             await self._check_genesis(st)
         last = self.store.last_height()
