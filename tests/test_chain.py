@@ -144,7 +144,7 @@ def test_a_dropped_connection_is_unresolved(monkeypatch):
 
 def _sign(tx, wallet):
     tx.seal(SigningCfg.direct(wallet.public_key(), 0), fee=TxFee([], 0))
-    tx.sign(wallet.signer(), "earth-3", 0)
+    tx.sign(wallet.signer(), "earth-4", 0)
     tx.complete()
 
 
